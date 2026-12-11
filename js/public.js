@@ -331,7 +331,7 @@
         if (error) throw error;
 
         State.publicActivities = (data || []).filter(isActivityOpen);
-        Utils.setConnectionStatus("connected", "เชื่อมต่อ Supabase แล้ว");
+        Utils.setConnectionStatus("connected", "เชื่อมต่อฐานข้อมูลแล้ว");
 
         if (showToastOnDone) {
           Utils.showToast("อัปเดตรายการกิจกรรมเรียบร้อยแล้ว", "success");
