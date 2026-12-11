@@ -1,22 +1,29 @@
-name: Supabase Free Tier Keep-Aliveon:
+name: Supabase Free Tier Keep-Alive
+
+on:
 schedule:
-# รันอัตโนมัติทุก 5 วัน เวลา 03:00 UTC (10:00 น. เวลาไทย) ป้องกัน Supabase หลับเมื่อไม่มีการใช้งานเกิน 7 วัน
+# รันอัตโนมัติทุก 5 วัน เวลา 03:00 UTC (10:00 น. เวลาไทย)
 - cron: '0 3 */5 * *'
-workflow_dispatch:jobs:
+workflow_dispatch:
+
+jobs:
 ping-supabase:
 runs-on: ubuntu-latest
 steps:
 - name: Ping Supabase REST API
+env:
+SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
 run: |
-if [ -z "${{ secrets.SUPABASE_URL }}" ] \vert{}\vert{} [ -z "${{ secrets.SUPABASE_ANON_KEY }}" ]; then
-echo "Error: กรุณาตั้งค่า Secrets SUPABASE_URL และ SUPABASE_ANON_KEY ใน GitHub Repository ก่อน"
+if [ -z "$SUPABASE_URL" ] \vert{}\vert{} [ -z "$SUPABASE_ANON_KEY" ]; then
+echo "Error: กรุณาตั้งค่า Secrets SUPABASE_URL และ SUPABASE_ANON_KEY ก่อน"
 exit 1
-fi      # ตัด / หรือ /rest/v1/ ท้าย URL อัตโนมัติ (เผื่อเผลอวางติดมา)
-      CLEAN_URL=$(echo "${{ secrets.SUPABASE_URL }}" | sed -E 's#/rest/v1/?$##; s#/$##')
+fi
 
-      # ส่งเฉพาะ header apikey เพื่อให้รองรับทั้ง Publishable key (sb_publishable_...) และ Legacy anon key
+      CLEAN_URL=$(echo "$SUPABASE_URL" | sed -E 's#/rest/v1/?$##; s#/$##')
+
       HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
-        -H "apikey: ${{ secrets.SUPABASE_ANON_KEY }}" \
+        -H "apikey: $SUPABASE_ANON_KEY" \
         "${CLEAN_URL}/rest/v1/activities?select=id&limit=1")
 
       echo "Supabase Keep-Alive HTTP Status: $HTTP_STATUS"
