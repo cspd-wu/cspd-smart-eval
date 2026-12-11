@@ -1,11 +1,8 @@
 name: Supabase Free Tier Keep-Alive
-
 on:
 schedule:
-# รันอัตโนมัติทุก 5 วัน เวลา 03:00 UTC (10:00 น. เวลาไทย)
 - cron: '0 3 */5 * *'
 workflow_dispatch:
-
 jobs:
 ping-supabase:
 runs-on: ubuntu-latest
@@ -15,22 +12,21 @@ env:
 SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
 SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
 run: |
-if [ -z "$SUPABASE_URL" ] \vert{}\vert{} [ -z "$SUPABASE_ANON_KEY" ]; then
-echo "Error: กรุณาตั้งค่า Secrets SUPABASE_URL และ SUPABASE_ANON_KEY ก่อน"
+if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+echo "Error: Missing SUPABASE_URL or SUPABASE_ANON_KEY secret"
 exit 1
 fi
+          CLEAN_URL=$(echo "$SUPABASE_URL" | sed -E 's#/rest/v1/?$##; s#/$##')
 
-      CLEAN_URL=$(echo "$SUPABASE_URL" | sed -E 's#/rest/v1/?$##; s#/$##')
+          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "apikey: $SUPABASE_ANON_KEY" \
+            "${CLEAN_URL}/rest/v1/activities?select=id&limit=1")
 
-      HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
-        -H "apikey: $SUPABASE_ANON_KEY" \
-        "${CLEAN_URL}/rest/v1/activities?select=id&limit=1")
+          echo "Supabase Keep-Alive HTTP Status: $HTTP_STATUS"
 
-      echo "Supabase Keep-Alive HTTP Status: $HTTP_STATUS"
+          if [ "$HTTP_STATUS" -ne 200 ]; then
+            echo "Warning: Ping failed with status $HTTP_STATUS"
+            exit 1
+          fi
 
-      if [ "$HTTP_STATUS" -ne 200 ]; then
-        echo "Warning: Ping failed with status $HTTP_STATUS"
-        exit 1
-      fi
-
-      echo "Supabase project is awake and healthy!"
+          echo "Supabase project is awake and healthy!"
