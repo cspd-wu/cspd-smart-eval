@@ -1,0 +1,543 @@
+/* ==========================================================================
+   CSPD Smart Eval — Core Stylesheet (Purple-Pink Pastel Clean Card Theme)
+   ศูนย์ส่งเสริมและพัฒนานักศึกษา มหาวิทยาลัยวลัยลักษณ์
+   ========================================================================== */
+
+:root {
+  --cspd-primary: #7c3aed;
+  --cspd-primary-light: #a78bfa;
+  --cspd-primary-soft: #f3e8ff;
+  --cspd-accent: #ec4899;
+  --cspd-accent-light: #f472b6;
+  --cspd-accent-soft: #fce7f3;
+  --cspd-ink: #2e1065;
+  --cspd-text: #334155;
+  --cspd-muted: #64748b;
+  --cspd-border: #ede9fe;
+  --cspd-surface: rgba(255, 255, 255, 0.92);
+}
+
+/* Base Typography & Pastel Canvas */
+html {
+  scroll-behavior: smooth;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  font-family: "Noto Sans Thai", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--cspd-text);
+  background-color: #faf5ff;
+  background-image:
+    radial-gradient(circle at 12% 10%, rgba(233, 213, 255, 0.55) 0%, transparent 42%),
+    radial-gradient(circle at 88% 14%, rgba(251, 207, 232, 0.50) 0%, transparent 45%),
+    radial-gradient(circle at 50% 92%, rgba(243, 232, 255, 0.45) 0%, transparent 50%);
+  background-attachment: fixed;
+  min-height: 100vh;
+}
+
+.font-sarabun {
+  font-family: "Sarabun", "Noto Sans Thai", sans-serif;
+}
+
+/* Subtle Pastel Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #faf5ff;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #d8b4fe;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #a855f7;
+}
+
+/* Clean Card & Glass Surfaces */
+.glass-nav {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(237, 233, 254, 0.9);
+}
+
+.clean-card {
+  background: var(--cspd-surface);
+  border: 1px solid rgba(237, 233, 254, 0.95);
+  border-radius: 1.25rem;
+  box-shadow: 0 10px 30px -12px rgba(124, 58, 237, 0.12);
+  transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.clean-card-hover:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 18px 36px -14px rgba(124, 58, 237, 0.22);
+  border-color: #d8b4fe;
+}
+
+/* Brand Gradient Helpers */
+.bg-brand-gradient {
+  background: linear-gradient(135deg, #8b5cf6 0%, #ec4899 100%);
+}
+
+.bg-pastel-gradient {
+  background: linear-gradient(135deg, #f3e8ff 0%, #fce7f3 100%);
+}
+
+.text-brand-gradient {
+  background: linear-gradient(135deg, #6d28d9 0%, #db2777 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Buttons */
+.btn-primary {
+  background: linear-gradient(135deg, #7c3aed 0%, #db2777 100%);
+  color: #ffffff;
+  font-weight: 600;
+  border-radius: 0.875rem;
+  box-shadow: 0 8px 20px -8px rgba(124, 58, 237, 0.5);
+  transition: opacity 0.18s ease, transform 0.15s ease, box-shadow 0.18s ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  opacity: 0.95;
+  transform: translateY(-1px);
+  box-shadow: 0 12px 24px -8px rgba(219, 39, 119, 0.45);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-soft {
+  background: #f5f3ff;
+  color: #6d28d9;
+  border: 1px solid #ddd6fe;
+  font-weight: 500;
+  border-radius: 0.875rem;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-soft:hover:not(:disabled) {
+  background: #ede9fe;
+  border-color: #c4b5fd;
+}
+
+.btn-outline {
+  background: #ffffff;
+  color: #475569;
+  border: 1px solid #e2e8f0;
+  font-weight: 500;
+  border-radius: 0.875rem;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-outline:hover:not(:disabled) {
+  background: #faf5ff;
+  border-color: #d8b4fe;
+  color: #6d28d9;
+}
+
+/* Form Inputs */
+.cspd-input {
+  width: 100%;
+  background: #ffffff;
+  border: 1.5px solid #e9d5ff;
+  border-radius: 0.875rem;
+  padding: 0.65rem 0.95rem;
+  font-size: 0.95rem;
+  color: #1e293b;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.cspd-input:focus {
+  outline: none;
+  border-color: #8b5cf6;
+  box-shadow: 0 0 0 3px rgba(139, 92, 246, 0.16);
+}
+
+.cspd-input.input-error,
+.field-error-ring {
+  border-color: #f43f5e !important;
+  box-shadow: 0 0 0 3px rgba(244, 63, 94, 0.18) !important;
+}
+
+/* 16:9 Poster Wrapper */
+.poster-16-9 {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: linear-gradient(135deg, #f3e8ff 0%, #fce7f3 100%);
+}
+
+.poster-16-9 img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Rating Scale 1–5 Touch-Friendly Buttons */
+.rating-group {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.rating-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 54px;
+  padding: 0.45rem 0.25rem;
+  border-radius: 0.875rem;
+  border: 1.5px solid #e9d5ff;
+  background: #ffffff;
+  color: #4c1d95;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.15s ease;
+}
+
+.rating-btn:hover {
+  border-color: #a855f7;
+  background: #faf5ff;
+}
+
+.rating-btn.is-selected {
+  border-color: transparent;
+  background: linear-gradient(135deg, #7c3aed 0%, #ec4899 100%);
+  color: #ffffff;
+  box-shadow: 0 8px 18px -6px rgba(124, 58, 237, 0.55);
+  transform: translateY(-1px);
+}
+
+.rating-btn .rating-num {
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.rating-btn .rating-label {
+  font-size: 0.68rem;
+  line-height: 1.1;
+  margin-top: 2px;
+  opacity: 0.85;
+  text-align: center;
+}
+
+.rating-btn.is-selected .rating-label {
+  opacity: 0.98;
+}
+
+/* Admin Navigation Tabs */
+.admin-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.625rem 1.05rem;
+  border-radius: 0.875rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #64748b;
+  background: transparent;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.admin-tab-btn:hover {
+  color: #6d28d9;
+  background: #f5f3ff;
+}
+
+.admin-tab-btn.is-active {
+  color: #ffffff;
+  background: linear-gradient(135deg, #7c3aed 0%, #db2777 100%);
+  box-shadow: 0 6px 16px -6px rgba(124, 58, 237, 0.48);
+}
+
+/* Skeleton Loading Shimmer */
+.skeleton-shimmer {
+  background: linear-gradient(90deg, #f3e8ff 25%, #fce7f3 50%, #f3e8ff 75%);
+  background-size: 200% 100%;
+  animation: cspd-shimmer 1.4s ease-in-out infinite;
+}
+
+@keyframes cspd-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+/* View & Modal Transitions */
+.fade-in {
+  animation: cspd-fade-in 0.22s ease-out;
+}
+
+@keyframes cspd-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(30, 27, 75, 0.48);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  overflow-y: auto;
+}
+
+.modal-backdrop.hidden {
+  display: none !important;
+}
+
+.modal-panel {
+  background: #ffffff;
+  border: 1px solid #ede9fe;
+  border-radius: 1.35rem;
+  box-shadow: 0 24px 60px -15px rgba(46, 16, 101, 0.32);
+  width: 100%;
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: cspd-fade-in 0.18s ease-out;
+}
+
+/* Toast Notification Stack */
+#toast-container {
+  position: fixed;
+  bottom: 1.25rem;
+  right: 1.25rem;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  max-width: min(92vw, 380px);
+  pointer-events: none;
+}
+
+.toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.85rem 1rem;
+  border-radius: 1rem;
+  background: #ffffff;
+  border: 1px solid #ede9fe;
+  box-shadow: 0 14px 32px -10px rgba(46, 16, 101, 0.24);
+  font-size: 0.88rem;
+  animation: cspd-fade-in 0.2s ease-out;
+}
+
+/* Digital Slip Decorative Ticket */
+.slip-card {
+  position: relative;
+  background: #ffffff;
+  border: 2px solid #e9d5ff;
+  border-radius: 1.5rem;
+  box-shadow: 0 20px 44px -16px rgba(124, 58, 237, 0.25);
+  overflow: hidden;
+}
+
+.slip-divider {
+  border-top: 2px dashed #e9d5ff;
+}
+
+/* ==========================================================================
+   A4 Report Preview & Browser Print Layout (Sarabun Font, No Signature)
+   ========================================================================== */
+.a4-preview-wrapper {
+  background: #f1f5f9;
+  padding: 1.25rem;
+  border-radius: 1rem;
+  overflow-x: auto;
+}
+
+.a4-sheet {
+  font-family: "Sarabun", "Noto Sans Thai", sans-serif;
+  background: #ffffff;
+  color: #0f172a;
+  width: 100%;
+  max-width: 794px;
+  margin: 0 auto;
+  padding: 28px 34px;
+  border-radius: 4px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.a4-sheet h1,
+.a4-sheet h2,
+.a4-sheet h3 {
+  color: #1e1b4b;
+  margin: 0;
+}
+
+.a4-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  margin-top: 8px;
+  margin-bottom: 14px;
+  font-size: 13px;
+}
+
+.a4-table th,
+.a4-table td {
+  border: 1px solid #cbd5e1;
+  padding: 6px 8px;
+  vertical-align: middle;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+}
+
+.a4-table th {
+  background-color: #f3e8ff;
+  color: #3b0764;
+  font-weight: 700;
+  text-align: center;
+}
+
+.a4-table tr.a4-row-cat td {
+  background-color: #faf5ff;
+  font-weight: 700;
+  color: #4c1d95;
+}
+
+.a4-table tr.a4-row-total td {
+  background-color: #fdf2f8;
+  font-weight: 700;
+  color: #3b0764;
+}
+
+.a4-kpi-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  margin: 12px 0 16px 0;
+}
+
+.a4-kpi-table td {
+  border: 1px solid #ddd6fe;
+  background: #faf5ff;
+  padding: 8px 6px;
+  text-align: center;
+  vertical-align: top;
+}
+
+.a4-kpi-title {
+  font-size: 11.5px;
+  color: #475569;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.a4-kpi-value {
+  font-size: 16px;
+  font-weight: 700;
+  color: #5b21b6;
+  margin-top: 2px;
+  line-height: 1.25;
+}
+
+.a4-kpi-sub {
+  font-size: 10.5px;
+  color: #64748b;
+  margin-top: 2px;
+  line-height: 1.25;
+}
+
+.a4-section-title {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #3b0764;
+  margin-top: 14px;
+  margin-bottom: 6px;
+  padding-bottom: 3px;
+  border-bottom: 1.5px solid #e9d5ff;
+  page-break-after: avoid;
+}
+
+.a4-feedback-list {
+  margin: 6px 0 12px 0;
+  padding-left: 18px;
+}
+
+.a4-feedback-list li {
+  margin-bottom: 4px;
+  line-height: 1.45;
+  page-break-inside: avoid;
+}
+
+.a4-footer {
+  margin-top: 18px;
+  padding-top: 8px;
+  border-top: 1px solid #e2e8f0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+/* Native Print Media Rules */
+@page {
+  size: A4 portrait;
+  margin: 12mm 14mm;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .a4-sheet {
+    box-shadow: none !important;
+    padding: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
+
+  .a4-table tr {
+    page-break-inside: avoid;
+  }
+}
