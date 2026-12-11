@@ -1,0 +1,39 @@
+name: Supabase Free Tier Keep-Alive
+
+on:
+  schedule:
+    - cron: '0 3 */5 * *'
+  workflow_dispatch:
+
+jobs:
+  ping-supabase:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase REST API
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ]; then
+            echo "Error: Missing SUPABASE_URL secret"
+            exit 1
+          fi
+
+          if [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "Error: Missing SUPABASE_ANON_KEY secret"
+            exit 1
+          fi
+
+          CLEAN_URL="${SUPABASE_URL%/}"
+          CLEAN_URL="${CLEAN_URL%/rest/v1}"
+
+          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -H "apikey: $SUPABASE_ANON_KEY" "${CLEAN_URL}/rest/v1/activities?select=id&limit=1")
+
+          echo "Supabase Keep-Alive HTTP Status: $HTTP_STATUS"
+
+          if [ "$HTTP_STATUS" -ne 200 ]; then
+            echo "Warning: Ping failed with status $HTTP_STATUS"
+            exit 1
+          fi
+
+          echo "Supabase project is awake and healthy!"
