@@ -839,7 +839,7 @@
   </footer>
 
   <!-- =====================================================================
-       MODAL 1: ACTIVITY EDITOR (Create / Edit + Safe Edit + Poster < 150 KB)
+       MODAL 1: ACTIVITY EDITOR (Create / Edit + Schedule + Safe Edit + Poster)
        ===================================================================== -->
   <div id="modal-activity-editor" class="modal-backdrop hidden">
     <div class="modal-panel max-w-4xl">
@@ -892,7 +892,7 @@
           </div>
         </div>
 
-        <!-- Status & Poster Upload -->
+        <!-- Status, Open/Close Schedule & Poster Upload -->
         <div class="grid grid-cols-1 md:grid-cols-12 gap-4 items-start pt-2 border-t border-violet-100">
           <div class="md:col-span-5 space-y-2">
             <label class="block text-xs font-bold text-slate-700">โปสเตอร์กิจกรรม (16:9 บีบอัดอัตโนมัติ &lt; 150 KB)</label>
@@ -909,11 +909,33 @@
           </div>
 
           <div class="md:col-span-7 space-y-4">
-            <div class="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200">
+            <div class="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-3">
               <label class="inline-flex items-center gap-2.5 cursor-pointer text-sm font-semibold text-emerald-900">
                 <input id="edit-is-open" type="checkbox" checked class="w-4 h-4 rounded text-emerald-600" />
-                <span>เปิดรับการประเมินทันที (แสดงบนหน้าแรกและเปิดรับคำตอบจากลิงก์)</span>
+                <span>เปิดรับการประเมิน (แสดงบนหน้าแรกและเปิดรับคำตอบจากลิงก์)</span>
               </label>
+
+              <div class="pt-2.5 border-t border-emerald-200/80 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-bold text-emerald-900">⏰ กำหนดวัน–เวลาเปิด–ปิดรับประเมินอัตโนมัติ (ไม่บังคับ)</span>
+                  <button type="button" id="btn-clear-schedule" class="text-[11px] font-semibold text-emerald-700 hover:underline">
+                    ล้างเวลาที่ตั้งไว้
+                  </button>
+                </div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label for="edit-open-at" class="block text-[11px] font-medium text-slate-600 mb-1">วัน–เวลาเปิดรับ (เว้นว่าง = เปิดทันที)</label>
+                    <input id="edit-open-at" type="datetime-local" class="cspd-input py-1.5 text-xs bg-white" />
+                  </div>
+                  <div>
+                    <label for="edit-close-at" class="block text-[11px] font-medium text-slate-600 mb-1">วัน–เวลาปิดรับ (เว้นว่าง = ปิดด้วยตนเอง)</label>
+                    <input id="edit-close-at" type="datetime-local" class="cspd-input py-1.5 text-xs bg-white" />
+                  </div>
+                </div>
+                <p class="text-[11px] text-slate-500">
+                  เมื่อถึงเวลาปิด ระบบจะซ่อนกิจกรรมจากหน้าแรกและปิดรับคำตอบจากลิงก์/QR อัตโนมัติทันที
+                </p>
+              </div>
             </div>
 
             <div class="space-y-2">
@@ -1073,7 +1095,7 @@
   <!-- =====================================================================
        Global Loading Overlay & Toast Stack
        ===================================================================== -->
-  <div id="global-loading" class="hidden fixed inset-0 z-80 bg-violet-950/35 backdrop-blur-xs flex items-center justify-center p-4">
+  <div id="global-loading" class="hidden fixed inset-0 z-[80] bg-violet-950/35 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="bg-white rounded-2xl px-6 py-5 shadow-2xl border border-violet-100 flex items-center gap-3.5 max-w-sm">
       <div class="w-7 h-7 border-4 border-violet-200 border-t-violet-600 rounded-full animate-spin shrink-0"></div>
       <div id="global-loading-text" class="text-sm font-semibold text-slate-700">กำลังดำเนินการ...</div>
