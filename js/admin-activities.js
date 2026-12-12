@@ -1,6 +1,6 @@
 /* ==========================================================================
-   CSPD Smart Eval — Admin Auth, Activity Management, Poster Compression,
-   Template & Safe Edit, Pastel QR Generator, Staff Accounts & Audit Log
+   CSPD Smart Eval — Admin Auth, Activity Management, Schedule Open/Close,
+   Poster Compression, Template & Safe Edit, Pastel QR, Staff & Audit Log
    ศูนย์ส่งเสริมและพัฒนานักศึกษา มหาวิทยาลัยวลัยลักษณ์
    ========================================================================== */
 
@@ -21,27 +21,61 @@
 
   let isInitialized = false;
   let questionsTableName = "questions";
+  let cachedActivitySchema = null;
+  let cachedQuestionSchema = null;
   let currentQrActivity = null;
   let auditLogsCache = [];
   let posterRemovedFlag = false;
 
   // =========================================================================
-  // Internal Helpers
+  // Flexible Field Readers & Datetime Helpers
   // =========================================================================
   function getActCode(act) {
-    return (act && (act.activity_code || act.code)) || "";
+    return (act && (act.code || act.activity_code)) || "";
   }
 
   function getActOrganizer(act) {
-    return (act && (act.organizer || act.organizer_unit || act.organization)) || "-";
+    return (act && (act.organizer || act.organizer_unit || act.organization || act.department)) || "-";
   }
 
   function getActLocation(act) {
-    return (act && (act.location || act.venue)) || "-";
+    return (act && (act.location || act.venue || act.place)) || "-";
   }
 
   function getActDate(act) {
-    return (act && (act.event_date || act.activity_date)) || "";
+    return (act && (act.event_date || act.activity_date || act.date)) || "";
+  }
+
+  function getActOpenAt(act) {
+    return (
+      (act &&
+        (act.open_at ||
+          act.eval_open_at ||
+          act.start_at ||
+          act.eval_start_at ||
+          act.open_time ||
+          act.start_time ||
+          act.open_datetime)) ||
+      null
+    );
+  }
+
+  function getActCloseAt(act) {
+    return (
+      (act &&
+        (act.close_at ||
+          act.eval_close_at ||
+          act.end_at ||
+          act.eval_end_at ||
+          act.close_time ||
+          act.end_time ||
+          act.close_datetime)) ||
+      null
+    );
+  }
+
+  function getActPosterUrl(act) {
+    return (act && (act.poster_url || act.cover_url || act.image_url)) || "";
   }
 
   function isActOpen(act) {
@@ -49,6 +83,81 @@
     if (typeof act.is_open === "boolean") return act.is_open;
     if (typeof act.status === "string") return act.status.toLowerCase() === "open";
     return true;
+  }
+
+  function getScheduleStatus(act) {
+    if (!isActOpen(act)) {
+      return {
+        code: "closed",
+        label: "○ ปิดรับประเมิน",
+        badgeClass: "bg-slate-100 text-slate-600 border border-slate-200"
+      };
+    }
+
+    const now = Date.now();
+    const openAt = getActOpenAt(act);
+    const closeAt = getActCloseAt(act);
+
+    if (openAt) {
+      const openMs = new Date(openAt).getTime();
+      if (Number.isFinite(openMs) && now < openMs) {
+        return {
+          code: "scheduled",
+          label: "⏳ รอถึงเวลาเปิด",
+          badgeClass: "bg-amber-50 text-amber-700 border border-amber-200"
+        };
+      }
+    }
+
+    if (closeAt) {
+      const closeMs = new Date(closeAt).getTime();
+      if (Number.isFinite(closeMs) && now > closeMs) {
+        return {
+          code: "expired",
+          label: "⌛ หมดเวลาประเมินแล้ว",
+          badgeClass: "bg-rose-50 text-rose-700 border border-rose-200"
+        };
+      }
+    }
+
+    return {
+      code: "open",
+      label: "● เปิดรับประเมิน",
+      badgeClass: "bg-emerald-50 text-emerald-700 border border-emerald-200"
+    };
+  }
+
+  function getGeneralFieldFlags(act) {
+    const cfg = (act && (act.general_fields || act.form_config || act.fields_config || act)) || {};
+    const pickBool = (keys, fallback) => {
+      for (const k of keys) {
+        if (typeof cfg[k] === "boolean") return cfg[k];
+        if (act && typeof act[k] === "boolean") return act[k];
+      }
+      return fallback;
+    };
+    return {
+      student_id: pickBool(["collect_student_id", "ask_student_id", "require_student_id", "student_id"], true),
+      faculty: pickBool(["collect_faculty", "ask_faculty", "faculty"], true),
+      year_level: pickBool(["collect_year_level", "ask_year_level", "year_level"], false),
+      gender: pickBool(["collect_gender", "ask_gender", "gender"], false),
+      role: pickBool(["collect_role", "collect_status", "ask_role", "ask_status", "role", "participant_role"], false)
+    };
+  }
+
+  function toLocalDatetimeInputValue(isoStr) {
+    if (!isoStr) return "";
+    const dt = new Date(isoStr);
+    if (Number.isNaN(dt.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  }
+
+  function fromLocalDatetimeInputValue(val) {
+    if (!val || !String(val).trim()) return null;
+    const dt = new Date(val);
+    if (Number.isNaN(dt.getTime())) return null;
+    return dt.toISOString();
   }
 
   function extractResponseCount(act) {
@@ -81,7 +190,211 @@
     }));
   }
 
+  // =========================================================================
+  // Runtime Schema Auto-Detection & Safe Database Mutation
+  // =========================================================================
+  function buildSchemaFromRow(sampleRow, defs) {
+    const keys = sampleRow ? new Set(Object.keys(sampleRow)) : null;
+    const result = { hasSample: Boolean(keys), keys };
+    Object.entries(defs).forEach(([prop, { candidates, fallback }]) => {
+      if (!keys) {
+        result[prop] = fallback;
+        return;
+      }
+      const found = candidates.find((c) => keys.has(c));
+      result[prop] = found || null;
+    });
+    return result;
+  }
+
+  async function getActivitySchema() {
+    if (cachedActivitySchema && cachedActivitySchema.hasSample) return cachedActivitySchema;
+
+    let sampleRow = State.adminActivities && State.adminActivities.length > 0 ? State.adminActivities[0] : null;
+    if (!sampleRow && sb) {
+      const { data } = await sb.from("activities").select("*").limit(1);
+      if (Array.isArray(data) && data.length > 0) sampleRow = data[0];
+    }
+
+    cachedActivitySchema = buildSchemaFromRow(sampleRow, {
+      code: { candidates: ["code", "activity_code"], fallback: "code" },
+      organizer: { candidates: ["organizer", "organizer_unit", "organization", "department"], fallback: "organizer" },
+      eventDate: { candidates: ["event_date", "activity_date", "date"], fallback: "event_date" },
+      location: { candidates: ["location", "venue", "place"], fallback: "location" },
+      academicYear: { candidates: ["academic_year"], fallback: "academic_year" },
+      fiscalYear: { candidates: ["fiscal_year"], fallback: "fiscal_year" },
+      targetCount: { candidates: ["target_count", "target_participants"], fallback: "target_count" },
+      isOpen: { candidates: ["is_open"], fallback: "is_open" },
+      status: { candidates: ["status"], fallback: null },
+      openAt: {
+        candidates: ["open_at", "eval_open_at", "start_at", "eval_start_at", "open_time", "start_time", "open_datetime"],
+        fallback: "open_at"
+      },
+      closeAt: {
+        candidates: ["close_at", "eval_close_at", "end_at", "eval_end_at", "close_time", "end_time", "close_datetime"],
+        fallback: "close_at"
+      },
+      posterUrl: { candidates: ["poster_url", "cover_url", "image_url"], fallback: "poster_url" },
+      coAdminIds: { candidates: ["co_admin_ids", "co_admins"], fallback: "co_admin_ids" },
+      createdBy: { candidates: ["created_by", "owner_id"], fallback: "created_by" },
+      generalJson: { candidates: ["general_fields", "form_config", "fields_config"], fallback: null },
+      collectStudentId: { candidates: ["collect_student_id", "ask_student_id", "require_student_id"], fallback: "collect_student_id" },
+      collectFaculty: { candidates: ["collect_faculty", "ask_faculty"], fallback: "collect_faculty" },
+      collectYearLevel: { candidates: ["collect_year_level", "ask_year_level"], fallback: "collect_year_level" },
+      collectGender: { candidates: ["collect_gender", "ask_gender"], fallback: "collect_gender" },
+      collectRole: { candidates: ["collect_role", "collect_status", "ask_role", "ask_status"], fallback: "collect_role" }
+    });
+
+    return cachedActivitySchema;
+  }
+
+  async function getQuestionSchema() {
+    if (cachedQuestionSchema && cachedQuestionSchema.hasSample) return cachedQuestionSchema;
+
+    let sampleRow = null;
+    if (sb) {
+      let res = await sb.from(questionsTableName).select("*").limit(1);
+      if (res.error && questionsTableName === "questions") {
+        const alt = await sb.from("activity_questions").select("*").limit(1);
+        if (!alt.error) {
+          questionsTableName = "activity_questions";
+          res = alt;
+        }
+      }
+      if (!res.error && Array.isArray(res.data) && res.data.length > 0) {
+        sampleRow = res.data[0];
+      }
+    }
+
+    cachedQuestionSchema = buildSchemaFromRow(sampleRow, {
+      questionType: { candidates: ["question_type", "type"], fallback: "question_type" },
+      category: { candidates: ["category", "section_name", "group_name"], fallback: "category" },
+      questionText: { candidates: ["question_text", "text", "label"], fallback: "question_text" },
+      isOverall: { candidates: ["is_overall", "is_overall_question"], fallback: "is_overall" },
+      isRequired: { candidates: ["is_required", "required"], fallback: "is_required" },
+      minLength: { candidates: ["min_length"], fallback: "min_length" },
+      sortOrder: { candidates: ["sort_order", "order_index"], fallback: "sort_order" },
+      isActive: { candidates: ["is_active"], fallback: "is_active" },
+      isHidden: { candidates: ["is_hidden"], fallback: null }
+    });
+
+    return cachedQuestionSchema;
+  }
+
+  function buildActivityPayload(schema, data, isInsert) {
+    const payload = { title: data.title };
+
+    if (schema.code) payload[schema.code] = data.code;
+    if (schema.organizer) payload[schema.organizer] = data.organizer;
+    if (schema.eventDate) payload[schema.eventDate] = data.eventDate;
+    if (schema.location) payload[schema.location] = data.location;
+    if (schema.academicYear) payload[schema.academicYear] = data.academicYear;
+    if (schema.fiscalYear) payload[schema.fiscalYear] = data.fiscalYear;
+    if (schema.targetCount) payload[schema.targetCount] = data.targetCount;
+    if (schema.isOpen) payload[schema.isOpen] = data.isOpen;
+    if (schema.status) payload[schema.status] = data.isOpen ? "open" : "closed";
+    if (schema.openAt) payload[schema.openAt] = data.openAt;
+    if (schema.closeAt) payload[schema.closeAt] = data.closeAt;
+    if (schema.posterUrl) payload[schema.posterUrl] = data.posterUrl;
+    if (schema.coAdminIds) payload[schema.coAdminIds] = data.coAdminIds;
+    if (isInsert && schema.createdBy && data.createdBy) payload[schema.createdBy] = data.createdBy;
+
+    // รองรับทั้งรูปแบบ JSONB และคอลัมน์ Boolean แยกช่อง
+    if (schema.generalJson) {
+      payload[schema.generalJson] = {
+        student_id: data.collectStudentId,
+        faculty: data.collectFaculty,
+        year_level: data.collectYearLevel,
+        gender: data.collectGender,
+        role: data.collectRole
+      };
+    }
+    if (schema.collectStudentId) payload[schema.collectStudentId] = data.collectStudentId;
+    if (schema.collectFaculty) payload[schema.collectFaculty] = data.collectFaculty;
+    if (schema.collectYearLevel) payload[schema.collectYearLevel] = data.collectYearLevel;
+    if (schema.collectGender) payload[schema.collectGender] = data.collectGender;
+    if (schema.collectRole) payload[schema.collectRole] = data.collectRole;
+
+    return payload;
+  }
+
+  function buildQuestionRow(qSchema, activityId, q, sortIdx) {
+    const row = {};
+    if (activityId) row.activity_id = activityId;
+    if (qSchema.questionType) row[qSchema.questionType] = q.question_type;
+    if (qSchema.category) row[qSchema.category] = q.category || null;
+    if (qSchema.questionText) row[qSchema.questionText] = q.question_text;
+    if (qSchema.isOverall) row[qSchema.isOverall] = Boolean(q.is_overall);
+    if (qSchema.isRequired) row[qSchema.isRequired] = Boolean(q.is_required);
+    if (qSchema.minLength) row[qSchema.minLength] = Number(q.min_length || 0);
+    if (qSchema.sortOrder && typeof sortIdx === "number") row[qSchema.sortOrder] = sortIdx;
+    if (qSchema.isActive) row[qSchema.isActive] = q.is_active !== false;
+    if (qSchema.isHidden) row[qSchema.isHidden] = q.is_active === false;
+    return row;
+  }
+
+  // เรียก Insert/Update พร้อมระบบแก้คอลัมน์ไม่ตรง Schema Cache อัตโนมัติ
+  async function safeMutateRows(tableName, mode, rawPayload, matchId = null, returnSingle = false) {
+    const aliasFallbacks = {
+      code: "activity_code",
+      activity_code: "code",
+      organizer: "organizer_unit",
+      event_date: "activity_date",
+      location: "venue",
+      is_open: "status",
+      poster_url: "cover_url",
+      question_type: "type",
+      question_text: "text",
+      sort_order: "order_index"
+    };
+
+    const isArray = Array.isArray(rawPayload);
+    let current = isArray ? rawPayload.map((r) => ({ ...r })) : { ...rawPayload };
+    const droppedCols = [];
+
+    for (let attempt = 0; attempt < 12; attempt++) {
+      let query;
+      if (mode === "insert") {
+        query = sb.from(tableName).insert(current);
+        if (returnSingle) query = query.select("*").single();
+      } else {
+        query = sb.from(tableName).update(current).eq("id", matchId);
+        if (returnSingle) query = query.select("*").single();
+      }
+
+      const { data, error } = await query;
+      if (!error) return { data, droppedCols };
+
+      const msg = String(error.message || "");
+      const match = msg.match(/Could not find the '([^']+)' column/i);
+      if (!match) throw error;
+
+      const missingCol = match[1];
+      const nextAlias = aliasFallbacks[missingCol];
+
+      const patchObj = (obj) => {
+        if (!(missingCol in obj)) return;
+        const val = obj[missingCol];
+        delete obj[missingCol];
+        if (nextAlias && !(nextAlias in obj) && !droppedCols.includes(nextAlias)) {
+          obj[nextAlias] = nextAlias === "status" && typeof val === "boolean" ? (val ? "open" : "closed") : val;
+        }
+      };
+
+      if (isArray) {
+        current.forEach(patchObj);
+      } else {
+        patchObj(current);
+      }
+      droppedCols.push(missingCol);
+    }
+
+    throw new Error(`ไม่สามารถบันทึกข้อมูลลงตาราง ${tableName} ได้เนื่องจากโครงสร้างคอลัมน์ไม่ตรงกัน`);
+  }
+
+  // =========================================================================
   // บีบอัดภาพโปสเตอร์ฝั่ง Client ให้ขนาดไม่เกิน 150 KB (รองรับ WebP และ JPEG)
+  // =========================================================================
   async function compressPosterImage(file) {
     const imgUrl = URL.createObjectURL(file);
     try {
@@ -115,7 +428,6 @@
           for (let q = 0.84; q >= 0.36; q -= 0.12) {
             const blob = await toBlobAsync(mime, q);
             if (!blob) continue;
-            // บางเบราว์เซอร์ไม่รองรับ WebP จะคืน PNG แทน ให้ข้ามไปใช้ JPEG
             if (mime === "image/webp" && blob.type !== "image/webp") break;
 
             if (!bestBlob || blob.size < bestBlob.size) {
@@ -137,7 +449,6 @@
     }
   }
 
-  // ตัดบรรทัดข้อความภาษาไทยบน Canvas (รองรับ Intl.Segmenter)
   function wrapThaiText(ctx, text, maxWidth, maxLines = 3) {
     const raw = String(text || "").trim();
     if (!raw) return [""];
@@ -197,7 +508,6 @@
       if (isInitialized) return;
       isInitialized = true;
 
-      // ปุ่มล็อกอิน / กลับหน้าแรกบน Navbar
       const navAdminBtn = $("btn-nav-admin");
       if (navAdminBtn) {
         navAdminBtn.addEventListener("click", () => AdminActivities.openAdminEntry());
@@ -210,7 +520,6 @@
         });
       }
 
-      // ฟอร์มล็อกอิน
       const loginForm = $("login-form");
       if (loginForm) {
         loginForm.addEventListener("submit", (e) => {
@@ -236,7 +545,6 @@
         logoutBtn.addEventListener("click", () => AdminActivities.handleLogout());
       }
 
-      // ปุ่มสลับแท็บในหน้า Admin
       document.querySelectorAll("[data-admin-tab]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const tab = btn.getAttribute("data-admin-tab");
@@ -244,7 +552,6 @@
         });
       });
 
-      // ตัวกรองและปุ่มในแท็บจัดการกิจกรรม
       ["admin-filter-year", "admin-filter-status"].forEach((id) => {
         const el = $(id);
         if (el) el.addEventListener("change", () => AdminActivities.renderActivitiesList());
@@ -265,11 +572,19 @@
         refreshActBtn.addEventListener("click", () => AdminActivities.loadAdminActivities(true));
       }
 
-      // Modal แก้ไข/สร้างกิจกรรม
       const closeEditorBtn = $("btn-close-editor");
       const cancelEditorBtn = $("btn-cancel-editor");
       if (closeEditorBtn) closeEditorBtn.addEventListener("click", () => AdminActivities.closeEditor());
       if (cancelEditorBtn) cancelEditorBtn.addEventListener("click", () => AdminActivities.closeEditor());
+
+      const clearScheduleBtn = $("btn-clear-schedule");
+      if (clearScheduleBtn) {
+        clearScheduleBtn.addEventListener("click", () => {
+          if ($("edit-open-at")) $("edit-open-at").value = "";
+          if ($("edit-close-at")) $("edit-close-at").value = "";
+          Utils.showToast("ล้างเวลาเปิด–ปิดแล้ว (ใช้สวิตช์เปิด–ปิดด้วยตนเอง)", "info", 2400);
+        });
+      }
 
       const editorForm = $("activity-editor-form");
       if (editorForm) {
@@ -315,7 +630,6 @@
         addOpenBtn.addEventListener("click", () => AdminActivities.addQuestion("open_text"));
       }
 
-      // Modal QR Code
       const closeQrBtn = $("btn-close-qr");
       if (closeQrBtn) closeQrBtn.addEventListener("click", () => AdminActivities.closeQrModal());
 
@@ -345,7 +659,6 @@
         downloadQrBtn.addEventListener("click", () => AdminActivities.downloadQrPoster());
       }
 
-      // แท็บจัดการผู้ใช้และ Audit Log
       const refreshUsersBtn = $("btn-refresh-users");
       if (refreshUsersBtn) {
         refreshUsersBtn.addEventListener("click", () => AdminActivities.loadStaffAccounts(true));
@@ -453,7 +766,6 @@
         return;
       }
 
-      // ลองตรวจ Session อีกรอบก่อนเปิดหน้า Login
       const restored = await AdminActivities.checkExistingSession();
       if (restored) {
         Utils.showView("admin");
@@ -624,7 +936,7 @@
         const resWithCount = await sb
           .from("activities")
           .select("*, responses(count)")
-          .order("event_date", { ascending: false });
+          .order("created_at", { ascending: false });
 
         if (!resWithCount.error && Array.isArray(resWithCount.data)) {
           rows = resWithCount.data.map((r) => ({
@@ -632,10 +944,7 @@
             _responseCount: extractResponseCount(r)
           }));
         } else {
-          const fallbackRes = await sb
-            .from("activities")
-            .select("*")
-            .order("event_date", { ascending: false });
+          const fallbackRes = await sb.from("activities").select("*");
           if (fallbackRes.error) throw fallbackRes.error;
           rows = (fallbackRes.data || []).map((r) => ({
             ...r,
@@ -643,7 +952,15 @@
           }));
         }
 
+        // เรียงตามวันที่จัดกิจกรรมล่าสุดขึ้นก่อน
+        rows.sort((a, b) => String(getActDate(b)).localeCompare(String(getActDate(a))));
+
         State.adminActivities = rows;
+        if (rows.length > 0) {
+          cachedActivitySchema = null;
+          await getActivitySchema();
+        }
+
         AdminActivities.populateYearFilter();
         AdminActivities.renderActivitiesList();
 
@@ -688,9 +1005,9 @@
 
       const filtered = State.adminActivities.filter((act) => {
         if (yearVal !== "all" && String(act.academic_year || "") !== yearVal) return false;
-        const open = isActOpen(act);
-        if (statusVal === "open" && !open) return false;
-        if (statusVal === "closed" && open) return false;
+        const st = getScheduleStatus(act).code;
+        if (statusVal === "open" && st !== "open" && st !== "scheduled") return false;
+        if (statusVal === "closed" && st !== "closed" && st !== "expired") return false;
         if (keyword) {
           const hay = [act.title, getActCode(act), getActOrganizer(act), getActLocation(act)]
             .join(" ")
@@ -700,12 +1017,11 @@
         return true;
       });
 
-      // อัปเดต 3 KPI Cards
       const kpiTotal = $("admin-kpi-total");
       const kpiOpen = $("admin-kpi-open");
       const kpiResp = $("admin-kpi-responses");
       if (kpiTotal) kpiTotal.textContent = formatInt(filtered.length);
-      if (kpiOpen) kpiOpen.textContent = formatInt(filtered.filter(isActOpen).length);
+      if (kpiOpen) kpiOpen.textContent = formatInt(filtered.filter((a) => getScheduleStatus(a).code === "open").length);
       if (kpiResp) {
         const sumResp = filtered.reduce((acc, a) => acc + extractResponseCount(a), 0);
         kpiResp.textContent = formatInt(sumResp);
@@ -721,6 +1037,9 @@
       listEl.innerHTML = filtered
         .map((act) => {
           const open = isActOpen(act);
+          const schedStatus = getScheduleStatus(act);
+          const openAt = getActOpenAt(act);
+          const closeAt = getActCloseAt(act);
           const code = getActCode(act);
           const organizer = getActOrganizer(act);
           const location = getActLocation(act);
@@ -730,7 +1049,16 @@
           const rateText = target > 0 ? ` (${((respCount / target) * 100).toFixed(1)}%)` : "";
           const manageable = canManageActivity(act);
           const fallbackSvg = getDefaultPosterSvg(act.title, organizer);
-          const posterSrc = act.poster_url || fallbackSvg;
+          const posterSrc = getActPosterUrl(act) || fallbackSvg;
+
+          let scheduleText = "";
+          if (openAt && closeAt) {
+            scheduleText = `⏰ เปิดรับ: ${formatThaiDateTime(openAt)} – ${formatThaiDateTime(closeAt)}`;
+          } else if (openAt) {
+            scheduleText = `⏰ เปิดรับตั้งแต่: ${formatThaiDateTime(openAt)}`;
+          } else if (closeAt) {
+            scheduleText = `⏰ ปิดรับอัตโนมัติ: ${formatThaiDateTime(closeAt)}`;
+          }
 
           return `
             <div class="clean-card p-4 sm:p-5 flex flex-col lg:flex-row gap-4 items-stretch lg:items-center">
@@ -745,12 +1073,8 @@
 
               <div class="flex-1 min-w-0 space-y-1.5">
                 <div class="flex flex-wrap items-center gap-2">
-                  <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${
-                    open
-                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
-                      : "bg-slate-100 text-slate-600 border border-slate-200"
-                  }">
-                    ${open ? "● เปิดรับประเมิน" : "○ ปิดรับประเมิน"}
+                  <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${schedStatus.badgeClass}">
+                    ${escapeHtml(schedStatus.label)}
                   </span>
                   ${
                     code
@@ -773,6 +1097,12 @@
                   <span>📅 ${escapeHtml(dateText)}</span>
                   <span>📍 ${escapeHtml(location)}</span>
                 </div>
+
+                ${
+                  scheduleText
+                    ? `<div class="text-xs font-medium text-violet-700">${escapeHtml(scheduleText)}</div>`
+                    : ""
+                }
 
                 <div class="pt-1 flex flex-wrap items-center gap-3 text-xs">
                   <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-pink-50 text-pink-700 font-semibold border border-pink-100">
@@ -882,10 +1212,17 @@
       const nextOpen = !isActOpen(act);
       try {
         Utils.setLoading(true, nextOpen ? "กำลังเปิดรับแบบประเมิน..." : "กำลังปิดรับแบบประเมิน...");
-        const { error } = await sb.from("activities").update({ is_open: nextOpen }).eq("id", act.id);
-        if (error) throw error;
+        const schema = await getActivitySchema();
+        const patch = {};
+        if (schema.isOpen) patch[schema.isOpen] = nextOpen;
+        if (schema.status) patch[schema.status] = nextOpen ? "open" : "closed";
+        if (!Object.keys(patch).length) patch.is_open = nextOpen;
 
-        act.is_open = nextOpen;
+        await safeMutateRows("activities", "update", patch, act.id, false);
+
+        if (schema.isOpen || "is_open" in act) act.is_open = nextOpen;
+        if (schema.status || "status" in act) act.status = nextOpen ? "open" : "closed";
+
         await Utils.logAudit(nextOpen ? "open_activity" : "close_activity", "activity", act.id, {
           title: act.title
         });
@@ -937,52 +1274,45 @@
 
       try {
         Utils.setLoading(true, "กำลังคัดลอกกิจกรรมและคำถาม...");
+        const schema = await getActivitySchema();
+        const qSchema = await getQuestionSchema();
         const questions = await AdminActivities.fetchQuestionsForActivity(act.id);
+        const flags = getGeneralFieldFlags(act);
 
-        const newPayload = {
-          title: `${act.title} (สำเนา)`,
-          activity_code: generateActivityCode(),
-          organizer: getActOrganizer(act),
-          event_date: getActDate(act) || new Date().toISOString().slice(0, 10),
-          location: getActLocation(act),
-          academic_year: act.academic_year || deriveThaiYears().academicYear,
-          fiscal_year: act.fiscal_year || deriveThaiYears().fiscalYear,
-          target_count: Number(act.target_count || 0),
-          is_open: false,
-          poster_url: act.poster_url || null,
-          collect_student_id: act.collect_student_id !== false,
-          collect_faculty: act.collect_faculty !== false,
-          collect_year_level: Boolean(act.collect_year_level),
-          collect_gender: Boolean(act.collect_gender),
-          collect_role: Boolean(act.collect_role),
-          co_admin_ids: Array.isArray(act.co_admin_ids) ? act.co_admin_ids : [],
-          created_by: State.user ? State.user.id : null
-        };
+        const newPayload = buildActivityPayload(
+          schema,
+          {
+            title: `${act.title} (สำเนา)`,
+            code: generateActivityCode(),
+            organizer: getActOrganizer(act),
+            eventDate: getActDate(act) || new Date().toISOString().slice(0, 10),
+            location: getActLocation(act),
+            academicYear: act.academic_year || deriveThaiYears().academicYear,
+            fiscalYear: act.fiscal_year || deriveThaiYears().fiscalYear,
+            targetCount: Number(act.target_count || 0),
+            isOpen: false,
+            openAt: null,
+            closeAt: null,
+            posterUrl: getActPosterUrl(act) || null,
+            collectStudentId: flags.student_id,
+            collectFaculty: flags.faculty,
+            collectYearLevel: flags.year_level,
+            collectGender: flags.gender,
+            collectRole: flags.role,
+            coAdminIds: Array.isArray(act.co_admin_ids) ? act.co_admin_ids : [],
+            createdBy: State.user ? State.user.id : null
+          },
+          true
+        );
 
-        const { data: inserted, error: insErr } = await sb
-          .from("activities")
-          .insert(newPayload)
-          .select("*")
-          .single();
-        if (insErr) throw insErr;
+        const { data: inserted } = await safeMutateRows("activities", "insert", newPayload, null, true);
 
-        if (questions.length > 0) {
+        if (questions.length > 0 && inserted && inserted.id) {
           const qRows = questions
             .filter((q) => q.is_active !== false)
-            .map((q, idx) => ({
-              activity_id: inserted.id,
-              question_type: q.question_type,
-              category: q.category || null,
-              question_text: q.question_text,
-              is_overall: Boolean(q.is_overall),
-              is_required: Boolean(q.is_required),
-              min_length: Number(q.min_length || 0),
-              sort_order: idx + 1,
-              is_active: true
-            }));
+            .map((q, idx) => buildQuestionRow(qSchema, inserted.id, q, idx + 1));
           if (qRows.length > 0) {
-            const { error: qErr } = await sb.from(questionsTableName).insert(qRows);
-            if (qErr) throw qErr;
+            await safeMutateRows(questionsTableName, "insert", qRows, null, false);
           }
         }
 
@@ -1019,23 +1349,35 @@
         }
       }
 
+      if (res.error) {
+        // Fallback กรณีไม่มีคอลัมน์ sort_order
+        res = await sb.from(questionsTableName).select("*").eq("activity_id", activityId);
+      }
       if (res.error) throw res.error;
-      return (res.data || []).map((q, idx) => ({
-        id: q.id,
-        _isNew: false,
-        question_type: q.question_type || "rating",
-        category: q.category || "",
-        question_text: q.question_text || "",
-        is_overall: Boolean(q.is_overall),
-        is_required: typeof q.is_required === "boolean" ? q.is_required : q.question_type !== "open_text",
-        min_length: Number(q.min_length || 0),
-        sort_order: Number(q.sort_order ?? idx + 1),
-        is_active: q.is_active !== false
-      }));
+
+      return (res.data || [])
+        .map((q, idx) => {
+          const rawType = String(q.question_type || q.type || "rating").toLowerCase();
+          const isOpenText = rawType === "open_text" || rawType === "text" || rawType === "textarea" || rawType === "open";
+          const isHidden = q.is_active === false || q.is_hidden === true;
+          return {
+            id: q.id,
+            _isNew: false,
+            question_type: isOpenText ? "open_text" : "rating",
+            category: q.category || q.section_name || "",
+            question_text: q.question_text || q.text || q.label || "",
+            is_overall: Boolean(q.is_overall || q.is_overall_question),
+            is_required: typeof q.is_required === "boolean" ? q.is_required : typeof q.required === "boolean" ? q.required : !isOpenText,
+            min_length: Number(q.min_length || 0),
+            sort_order: Number(q.sort_order ?? q.order_index ?? idx + 1),
+            is_active: !isHidden
+          };
+        })
+        .sort((a, b) => a.sort_order - b.sort_order);
     },
 
     // =======================================================================
-    // Activity Editor Modal (Create / Edit + Safe Edit + Poster < 150 KB)
+    // Activity Editor Modal (Create / Edit + Schedule + Safe Edit + Poster)
     // =======================================================================
     async openEditor(act) {
       const modal = $("modal-activity-editor");
@@ -1047,13 +1389,15 @@
 
       const today = new Date().toISOString().slice(0, 10);
       const { academicYear, fiscalYear } = deriveThaiYears(act ? getActDate(act) : today);
+      const flags = act
+        ? getGeneralFieldFlags(act)
+        : { student_id: true, faculty: true, year_level: false, gender: false, role: false };
 
       const modalTitle = $("editor-modal-title");
       if (modalTitle) {
         modalTitle.textContent = act ? "แก้ไขกิจกรรมและชุดคำถาม" : "สร้างกิจกรรมประเมินใหม่";
       }
 
-      // เติมข้อมูลพื้นฐาน
       $("edit-title").value = act ? act.title || "" : "";
       $("edit-code").value = act ? getActCode(act) : generateActivityCode();
       $("edit-organizer").value = act ? getActOrganizer(act) : "ศูนย์ส่งเสริมและพัฒนานักศึกษา มหาวิทยาลัยวลัยลักษณ์";
@@ -1064,37 +1408,35 @@
       $("edit-target-count").value = act ? Number(act.target_count || 0) : 100;
       $("edit-is-open").checked = act ? isActOpen(act) : true;
 
+      // เติมวัน–เวลาเปิด–ปิดการทำแบบประเมิน
+      if ($("edit-open-at")) $("edit-open-at").value = act ? toLocalDatetimeInputValue(getActOpenAt(act)) : "";
+      if ($("edit-close-at")) $("edit-close-at").value = act ? toLocalDatetimeInputValue(getActCloseAt(act)) : "";
+
       // เติมสวิตช์ข้อมูลทั่วไป 5 ช่อง
-      $("edit-collect-student-id").checked = act ? act.collect_student_id !== false : true;
-      $("edit-collect-faculty").checked = act ? act.collect_faculty !== false : true;
-      $("edit-collect-year-level").checked = act ? Boolean(act.collect_year_level) : false;
-      $("edit-collect-gender").checked = act ? Boolean(act.collect_gender) : false;
-      $("edit-collect-role").checked = act ? Boolean(act.collect_role) : false;
+      $("edit-collect-student-id").checked = flags.student_id;
+      $("edit-collect-faculty").checked = flags.faculty;
+      $("edit-collect-year-level").checked = flags.year_level;
+      $("edit-collect-gender").checked = flags.gender;
+      $("edit-collect-role").checked = flags.role;
 
       // พรีวิวโปสเตอร์
       const posterFile = $("edit-poster-file");
       if (posterFile) posterFile.value = "";
-      $("edit-poster-url-hidden").value = act && act.poster_url ? act.poster_url : "";
-      AdminActivities.updatePosterPreview(act && act.poster_url ? act.poster_url : "", "");
+      const existingPoster = act ? getActPosterUrl(act) : "";
+      $("edit-poster-url-hidden").value = existingPoster;
+      AdminActivities.updatePosterPreview(existingPoster, "");
 
-      // ผู้ดูแลร่วม (Co-admins)
       AdminActivities.renderCoAdminsCheckboxes(act);
 
-      // ตรวจสอบโหมด Safe Edit (มีผู้ตอบ >= 1 คน)
       const respCount = act ? extractResponseCount(act) : 0;
       State.editingHasResponses = Boolean(act && respCount > 0);
 
       const safeBanner = $("editor-safe-edit-banner");
-      if (safeBanner) {
-        safeBanner.classList.toggle("hidden", !State.editingHasResponses);
-      }
+      if (safeBanner) safeBanner.classList.toggle("hidden", !State.editingHasResponses);
 
       const tplBtn = $("btn-apply-template");
-      if (tplBtn) {
-        tplBtn.classList.toggle("hidden", State.editingHasResponses);
-      }
+      if (tplBtn) tplBtn.classList.toggle("hidden", State.editingHasResponses);
 
-      // โหลดคำถามเดิมหรือใช้ Template กลางสำหรับกิจกรรมใหม่
       if (act) {
         try {
           Utils.setLoading(true, "กำลังโหลดชุดคำถาม...");
@@ -1448,7 +1790,6 @@
         })
         .join("");
 
-      // ผูกปุ่มเลื่อนขึ้น-ลง / ลบ / ซ่อน / เลือกข้อภาพรวมได้เพียง 1 ข้อ
       container.querySelectorAll("[data-q-move]").forEach((btn) => {
         btn.addEventListener("click", () => {
           AdminActivities.syncQuestionsFromDom();
@@ -1456,7 +1797,6 @@
           const dir = btn.getAttribute("data-q-move");
           const target = dir === "up" ? idx - 1 : idx + 1;
           if (target < 0 || target >= State.editingQuestions.length) return;
-          // ในโหมด Safe Edit ห้ามย้ายข้ามข้อเก่าที่ล็อกไว้
           if (State.editingHasResponses && !State.editingQuestions[target]._isNew) return;
           const tmp = State.editingQuestions[idx];
           State.editingQuestions[idx] = State.editingQuestions[target];
@@ -1510,6 +1850,16 @@
       const targetCount = Math.max(0, Number($("edit-target-count").value || 0));
       const isOpen = $("edit-is-open").checked;
 
+      const openAtRaw = $("edit-open-at") ? $("edit-open-at").value : "";
+      const closeAtRaw = $("edit-close-at") ? $("edit-close-at").value : "";
+      const openAtIso = fromLocalDatetimeInputValue(openAtRaw);
+      const closeAtIso = fromLocalDatetimeInputValue(closeAtRaw);
+
+      if (openAtIso && closeAtIso && new Date(closeAtIso) <= new Date(openAtIso)) {
+        Utils.showToast("วัน–เวลาปิดรับประเมินต้องอยู่หลังวัน–เวลาเปิดรับประเมิน", "warning", 4500);
+        return;
+      }
+
       if (!title || !organizer || !eventDate) {
         Utils.showToast("กรุณากรอกชื่อกิจกรรม หน่วยงานผู้จัด และวันที่จัดกิจกรรมให้ครบถ้วน", "warning");
         return;
@@ -1528,7 +1878,9 @@
       try {
         Utils.setLoading(true, "กำลังบันทึกกิจกรรมและชุดคำถาม...");
 
-        // 1) อัปโหลดโปสเตอร์ใหม่ (ถ้ามีการเลือกไฟล์)
+        const schema = await getActivitySchema();
+        const qSchema = await getQuestionSchema();
+
         let posterUrl = posterRemovedFlag ? null : $("edit-poster-url-hidden").value.trim() || null;
 
         if (State.editingPosterFile && State.editingPosterFile.blob) {
@@ -1547,77 +1899,60 @@
           posterUrl = pubData ? pubData.publicUrl : posterUrl;
         }
 
-        const payload = {
-          title,
-          activity_code: code,
-          organizer,
-          event_date: eventDate,
-          location,
-          academic_year: academicYear,
-          fiscal_year: fiscalYear,
-          target_count: targetCount,
-          is_open: isOpen,
-          poster_url: posterUrl,
-          collect_student_id: $("edit-collect-student-id").checked,
-          collect_faculty: $("edit-collect-faculty").checked,
-          collect_year_level: $("edit-collect-year-level").checked,
-          collect_gender: $("edit-collect-gender").checked,
-          collect_role: $("edit-collect-role").checked,
-          co_admin_ids: coAdminIds
-        };
+        const isInsert = !State.editingActivityId;
+        const payload = buildActivityPayload(
+          schema,
+          {
+            title,
+            code,
+            organizer,
+            eventDate,
+            location,
+            academicYear,
+            fiscalYear,
+            targetCount,
+            isOpen,
+            openAt: openAtIso,
+            closeAt: closeAtIso,
+            posterUrl,
+            collectStudentId: $("edit-collect-student-id").checked,
+            collectFaculty: $("edit-collect-faculty").checked,
+            collectYearLevel: $("edit-collect-year-level").checked,
+            collectGender: $("edit-collect-gender").checked,
+            collectRole: $("edit-collect-role").checked,
+            coAdminIds,
+            createdBy: State.user ? State.user.id : null
+          },
+          isInsert
+        );
 
         let savedActivityId = State.editingActivityId;
+        let droppedCols = [];
 
-        // 2) บันทึกกิจกรรม (Insert / Update)
         if (savedActivityId) {
-          const { error: updErr } = await sb.from("activities").update(payload).eq("id", savedActivityId);
-          if (updErr) throw updErr;
+          const res = await safeMutateRows("activities", "update", payload, savedActivityId, false);
+          droppedCols = res.droppedCols;
         } else {
-          payload.created_by = State.user ? State.user.id : null;
-          const { data: insData, error: insErr } = await sb
-            .from("activities")
-            .insert(payload)
-            .select("id")
-            .single();
-          if (insErr) throw insErr;
-          savedActivityId = insData.id;
+          const res = await safeMutateRows("activities", "insert", payload, null, true);
+          droppedCols = res.droppedCols;
+          savedActivityId = res.data.id;
         }
 
-        // 3) บันทึกชุดคำถามตามกติกา Safe Edit
+        // บันทึกชุดคำถามตามกติกา Safe Edit
         if (State.editingActivityId && State.editingHasResponses) {
-          // โหมด Safe Edit: อัปเดตข้อเดิม (คง UUID) และเพิ่มเฉพาะข้อใหม่
           for (let i = 0; i < validQuestions.length; i++) {
             const q = validQuestions[i];
             if (!q._isNew) {
-              const { error: qUpdErr } = await sb
-                .from(questionsTableName)
-                .update({
-                  category: q.category || null,
-                  question_text: q.question_text,
-                  is_overall: Boolean(q.is_overall),
-                  is_required: Boolean(q.is_required),
-                  min_length: Number(q.min_length || 0),
-                  is_active: q.is_active !== false
-                })
-                .eq("id", q.id);
-              if (qUpdErr) throw qUpdErr;
+              const qPatch = buildQuestionRow(qSchema, null, q, null);
+              delete qPatch.question_type;
+              delete qPatch.type;
+              await safeMutateRows(questionsTableName, "update", qPatch, q.id, false);
             } else {
-              const { error: qInsErr } = await sb.from(questionsTableName).insert({
-                activity_id: savedActivityId,
-                question_type: q.question_type,
-                category: q.category || null,
-                question_text: q.question_text,
-                is_overall: Boolean(q.is_overall),
-                is_required: Boolean(q.is_required),
-                min_length: Number(q.min_length || 0),
-                sort_order: i + 1,
-                is_active: q.is_active !== false
-              });
-              if (qInsErr) throw qInsErr;
+              const qNew = buildQuestionRow(qSchema, savedActivityId, q, i + 1);
+              await safeMutateRows(questionsTableName, "insert", qNew, null, false);
             }
           }
         } else {
-          // กิจกรรมใหม่ หรือยังไม่มีผู้ตอบ: เขียนทับชุดคำถามใหม่ทั้งหมด
           if (State.editingActivityId) {
             const { error: delQErr } = await sb
               .from(questionsTableName)
@@ -1626,20 +1961,10 @@
             if (delQErr) throw delQErr;
           }
 
-          const rowsToInsert = validQuestions.map((q, idx) => ({
-            activity_id: savedActivityId,
-            question_type: q.question_type,
-            category: q.category || null,
-            question_text: q.question_text,
-            is_overall: Boolean(q.is_overall),
-            is_required: Boolean(q.is_required),
-            min_length: Number(q.min_length || 0),
-            sort_order: idx + 1,
-            is_active: q.is_active !== false
-          }));
-
-          const { error: insQErr } = await sb.from(questionsTableName).insert(rowsToInsert);
-          if (insQErr) throw insQErr;
+          const rowsToInsert = validQuestions.map((q, idx) =>
+            buildQuestionRow(qSchema, savedActivityId, q, idx + 1)
+          );
+          await safeMutateRows(questionsTableName, "insert", rowsToInsert, null, false);
         }
 
         await Utils.logAudit(
@@ -1649,7 +1974,21 @@
           { title, code, safe_edit: State.editingHasResponses }
         );
 
-        Utils.showToast("บันทึกกิจกรรมเรียบร้อยแล้ว", "success");
+        const scheduleColsMissing =
+          (openAtIso || closeAtIso) &&
+          ((!schema.openAt && !schema.closeAt) ||
+            droppedCols.some((c) => c.includes("open_at") || c.includes("close_at")));
+
+        if (scheduleColsMissing) {
+          Utils.showToast(
+            "บันทึกกิจกรรมแล้ว แต่ตาราง activities ยังไม่มีคอลัมน์ open_at / close_at (กรุณารันคำสั่ง SQL เพิ่มคอลัมน์ใน Supabase)",
+            "warning",
+            6500
+          );
+        } else {
+          Utils.showToast("บันทึกกิจกรรมเรียบร้อยแล้ว", "success");
+        }
+
         AdminActivities.closeEditor();
         await AdminActivities.loadAdminActivities(false);
         if (global.CSPD.PublicApp) global.CSPD.PublicApp.loadPublicActivities(false);
@@ -1695,7 +2034,6 @@
       canvas.height = H;
       const ctx = canvas.getContext("2d");
 
-      // พื้นหลังไล่เฉดม่วง–ชมพูพาสเทล
       const bgGrad = ctx.createLinearGradient(0, 0, W, H);
       bgGrad.addColorStop(0, "#ede9fe");
       bgGrad.addColorStop(0.5, "#f5d0fe");
@@ -1703,7 +2041,6 @@
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
 
-      // วงกลมตกแต่งนุ่มๆ
       ctx.fillStyle = "rgba(255,255,255,0.45)";
       ctx.beginPath();
       ctx.arc(960, 140, 200, 0, Math.PI * 2);
@@ -1712,7 +2049,6 @@
       ctx.arc(110, 1240, 220, 0, Math.PI * 2);
       ctx.fill();
 
-      // แถบหัวข้อหน่วยงาน
       drawRoundedRect(ctx, 210, 74, 660, 56, 28);
       ctx.fillStyle = "rgba(255,255,255,0.88)";
       ctx.fill();
@@ -1721,12 +2057,10 @@
       ctx.textAlign = "center";
       ctx.fillText(CONFIG.ORG_NAME, W / 2, 110);
 
-      // ชื่อระบบ
       ctx.fillStyle = "#3b0764";
       ctx.font = '700 44px "Noto Sans Thai", sans-serif';
       ctx.fillText("แบบประเมินความพึงพอใจกิจกรรม", W / 2, 196);
 
-      // การ์ดสีขาวตรงกลาง
       drawRoundedRect(ctx, 84, 236, W - 168, 1020, 44);
       ctx.fillStyle = "#ffffff";
       ctx.shadowColor = "rgba(124, 58, 237, 0.16)";
@@ -1737,7 +2071,6 @@
       ctx.shadowBlur = 0;
       ctx.shadowOffsetY = 0;
 
-      // ชื่อกิจกรรม (ตัดบรรทัดภาษาไทยอัตโนมัติ)
       ctx.fillStyle = "#2e1065";
       ctx.font = '700 36px "Noto Sans Thai", sans-serif';
       const titleLines = wrapThaiText(ctx, act.title, W - 260, 3);
@@ -1747,12 +2080,10 @@
         cursorY += 48;
       });
 
-      // หน่วยงานผู้จัด
       ctx.fillStyle = "#db2777";
       ctx.font = '600 25px "Noto Sans Thai", sans-serif';
       ctx.fillText(getActOrganizer(act).slice(0, 52), W / 2, cursorY + 12);
 
-      // สร้าง QR Code สีม่วงเข้มลงบน Canvas ย่อยแล้วนำมาวาง
       const qrSize = 540;
       const qrX = (W - qrSize) / 2;
       const qrY = Math.max(465, cursorY + 52);
@@ -1769,10 +2100,7 @@
         await global.QRCode.toCanvas(tmpCanvas, directUrl, {
           width: qrSize,
           margin: 2,
-          color: {
-            dark: "#3b0764",
-            light: "#ffffff"
-          },
+          color: { dark: "#3b0764", light: "#ffffff" },
           errorCorrectionLevel: "M"
         });
         ctx.drawImage(tmpCanvas, qrX, qrY, qrSize, qrSize);
@@ -1782,7 +2110,6 @@
         ctx.fillText("ไม่สามารถโหลดไลบรารี QR Code ได้", W / 2, qrY + qrSize / 2);
       }
 
-      // รายละเอียดวัน-สถานที่ และรหัสกิจกรรม
       const metaY = qrY + qrSize + 68;
       ctx.fillStyle = "#475569";
       ctx.font = '500 24px "Noto Sans Thai", sans-serif';
@@ -1796,7 +2123,6 @@
         ctx.fillText(`รหัสกิจกรรม: ${code}`, W / 2, metaY + 42);
       }
 
-      // ข้อความท้ายโปสเตอร์
       ctx.fillStyle = "#6b21a8";
       ctx.font = '600 26px "Noto Sans Thai", sans-serif';
       ctx.fillText("📱 สแกน QR Code ด้วยกล้องมือถือเพื่อทำแบบประเมินออนไลน์", W / 2, 1320);
