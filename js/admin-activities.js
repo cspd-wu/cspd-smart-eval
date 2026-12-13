@@ -21,7 +21,7 @@
 
   let isInitialized = false;
   let isSavingActivity = false;
-  let questionsTableName = "questions";
+  let questionsTableName = "activity_questions";
   let cachedActivitySchema = null;
   let cachedQuestionSchema = null;
   let currentQrActivity = null;
@@ -84,6 +84,11 @@
     if (typeof act.is_open === "boolean") return act.is_open;
     if (typeof act.status === "string") return act.status.toLowerCase() === "open";
     return true;
+  }
+
+  function isOpenQuestionType(rawVal) {
+    const v = String(rawVal || "").toLowerCase();
+    return /open|text|feedback|comment|suggest|essay|part_?3|sec_?3/.test(v);
   }
 
   function getScheduleStatus(act) {
@@ -171,7 +176,6 @@
     return 0;
   }
 
-  // สร้างรหัสกิจกรรมแบบรันเลขต่อจากค่าสูงสุดโดยไม่ซ้ำกับรายการเดิม
   function generateActivityCode(excludedCodes = [], forceRandom = false) {
     const used = new Set(
       (State.adminActivities || [])
@@ -246,6 +250,40 @@
     return result;
   }
 
+  // ตรวจจับค่าจริงของคอลัมน์ประเภทคำถาม (เช่น section_type = 'rating' / 'open_text' หรือ 'open_ended')
+  function detectTypeValues(rows, colName) {
+    let ratingVal = "rating";
+    let openVal = "open_text";
+    if (!colName || !Array.isArray(rows) || !rows.length) {
+      return { rating: ratingVal, open_text: openVal };
+    }
+
+    const distinct = Array.from(
+      new Set(
+        rows
+          .map((r) => r[colName])
+          .filter((v) => v !== null && v !== undefined && String(v).trim() !== "")
+      )
+    ).map(String);
+
+    const foundRating = distinct.find((v) => /rating|scale|score|satis|likert|part_?2|sec_?2/i.test(v));
+    const foundOpen = distinct.find((v) => /open|text|feedback|comment|suggest|essay|part_?3|sec_?3/i.test(v));
+
+    if (foundRating) ratingVal = foundRating;
+    if (foundOpen) openVal = foundOpen;
+
+    if (!foundRating) {
+      const overallRow = rows.find((r) => r.is_overall || r.is_overall_question);
+      if (overallRow && overallRow[colName]) ratingVal = String(overallRow[colName]);
+    }
+    if (!foundOpen) {
+      const otherVal = distinct.find((v) => v !== ratingVal);
+      if (otherVal) openVal = otherVal;
+    }
+
+    return { rating: ratingVal, open_text: openVal };
+  }
+
   async function getActivitySchema() {
     if (cachedActivitySchema && cachedActivitySchema.hasSample) return cachedActivitySchema;
 
@@ -290,33 +328,40 @@
   async function getQuestionSchema() {
     if (cachedQuestionSchema && cachedQuestionSchema.hasSample) return cachedQuestionSchema;
 
-    let sampleRow = null;
+    let sampleRows = [];
     if (sb) {
-      let res = await sb.from(questionsTableName).select("*").limit(1);
-      if (res.error && questionsTableName === "questions") {
-        const alt = await sb.from("activity_questions").select("*").limit(1);
+      let res = await sb.from(questionsTableName).select("*").limit(50);
+      if (res.error) {
+        const altTable = questionsTableName === "activity_questions" ? "questions" : "activity_questions";
+        const alt = await sb.from(altTable).select("*").limit(50);
         if (!alt.error) {
-          questionsTableName = "activity_questions";
+          questionsTableName = altTable;
           res = alt;
         }
       }
-      if (!res.error && Array.isArray(res.data) && res.data.length > 0) {
-        sampleRow = res.data[0];
+      if (!res.error && Array.isArray(res.data)) {
+        sampleRows = res.data;
       }
     }
 
-    cachedQuestionSchema = buildSchemaFromRow(sampleRow, {
-      questionType: { candidates: ["question_type", "type"], fallback: "question_type" },
-      category: { candidates: ["category", "section_name", "group_name"], fallback: "category" },
-      questionText: { candidates: ["question_text", "text", "label"], fallback: "question_text" },
+    const sampleRow = sampleRows.length > 0 ? sampleRows[0] : null;
+    const schema = buildSchemaFromRow(sampleRow, {
+      sectionType: { candidates: ["section_type"], fallback: "section_type" },
+      questionType: { candidates: ["question_type", "type"], fallback: null },
+      category: { candidates: ["category", "category_name", "section_name", "group_name"], fallback: "category" },
+      questionText: { candidates: ["question_text", "text", "label", "title"], fallback: "question_text" },
       isOverall: { candidates: ["is_overall", "is_overall_question"], fallback: "is_overall" },
       isRequired: { candidates: ["is_required", "required"], fallback: "is_required" },
       minLength: { candidates: ["min_length"], fallback: "min_length" },
-      sortOrder: { candidates: ["sort_order", "order_index"], fallback: "sort_order" },
+      sortOrder: { candidates: ["sort_order", "order_index", "display_order"], fallback: "sort_order" },
       isActive: { candidates: ["is_active"], fallback: "is_active" },
-      isHidden: { candidates: ["is_hidden"], fallback: null }
+      isHidden: { candidates: ["is_hidden", "is_deleted"], fallback: null }
     });
 
+    schema.sectionTypeValues = detectTypeValues(sampleRows, schema.sectionType);
+    schema.questionTypeValues = detectTypeValues(sampleRows, schema.questionType);
+
+    cachedQuestionSchema = schema;
     return cachedQuestionSchema;
   }
 
@@ -357,9 +402,17 @@
   }
 
   function buildQuestionRow(qSchema, activityId, q, sortIdx) {
+    const qKey = q.question_type === "open_text" ? "open_text" : "rating";
     const row = {};
     if (activityId) row.activity_id = activityId;
-    if (qSchema.questionType) row[qSchema.questionType] = q.question_type;
+    if (qSchema.sectionType) {
+      row[qSchema.sectionType] =
+        (qSchema.sectionTypeValues && qSchema.sectionTypeValues[qKey]) || qKey;
+    }
+    if (qSchema.questionType) {
+      row[qSchema.questionType] =
+        (qSchema.questionTypeValues && qSchema.questionTypeValues[qKey]) || qKey;
+    }
     if (qSchema.category) row[qSchema.category] = q.category || null;
     if (qSchema.questionText) row[qSchema.questionText] = q.question_text;
     if (qSchema.isOverall) row[qSchema.isOverall] = Boolean(q.is_overall);
@@ -380,16 +433,21 @@
       location: "venue",
       is_open: "status",
       poster_url: "cover_url",
-      question_type: "type",
+      section_type: "question_type",
+      question_type: "section_type",
       question_text: "text",
+      category: "category_name",
       sort_order: "order_index"
     };
+
+    const openTypeFallbacks = ["open_ended", "open_text", "text", "feedback"];
+    let openFallbackIdx = 0;
 
     const isArray = Array.isArray(rawPayload);
     let current = isArray ? rawPayload.map((r) => ({ ...r })) : { ...rawPayload };
     const droppedCols = [];
 
-    for (let attempt = 0; attempt < 12; attempt++) {
+    for (let attempt = 0; attempt < 16; attempt++) {
       let query;
       if (mode === "insert") {
         query = sb.from(tableName).insert(current);
@@ -403,6 +461,20 @@
       if (!error) return { data, droppedCols };
 
       const msg = String(error.message || "");
+
+      // กรณีติด Check Constraint บน section_type (เช่น ตารางว่างแล้วฐานข้อมูลใช้ 'open_ended' แทน 'open_text')
+      if (msg.toLowerCase().includes("check constraint") && msg.toLowerCase().includes("section_type") && openFallbackIdx < openTypeFallbacks.length) {
+        const nextOpenVal = openTypeFallbacks[openFallbackIdx++];
+        const swapOpen = (obj) => {
+          if (obj.section_type && isOpenQuestionType(obj.section_type)) {
+            obj.section_type = nextOpenVal;
+          }
+        };
+        if (isArray) current.forEach(swapOpen);
+        else swapOpen(current);
+        continue;
+      }
+
       const match = msg.match(/Could not find the '([^']+)' column/i);
       if (!match) throw error;
 
@@ -1382,44 +1454,39 @@
     },
 
     async fetchQuestionsForActivity(activityId) {
-      let res = await sb
-        .from(questionsTableName)
-        .select("*")
-        .eq("activity_id", activityId)
-        .order("sort_order", { ascending: true });
+      let res = await sb.from(questionsTableName).select("*").eq("activity_id", activityId);
 
-      if (res.error && questionsTableName === "questions") {
-        const alt = await sb
-          .from("activity_questions")
-          .select("*")
-          .eq("activity_id", activityId)
-          .order("sort_order", { ascending: true });
+      if (res.error) {
+        const altTable = questionsTableName === "activity_questions" ? "questions" : "activity_questions";
+        const alt = await sb.from(altTable).select("*").eq("activity_id", activityId);
         if (!alt.error) {
-          questionsTableName = "activity_questions";
+          questionsTableName = altTable;
           res = alt;
         }
       }
 
-      if (res.error) {
-        res = await sb.from(questionsTableName).select("*").eq("activity_id", activityId);
-      }
       if (res.error) throw res.error;
 
       return (res.data || [])
         .map((q, idx) => {
-          const rawType = String(q.question_type || q.type || "rating").toLowerCase();
-          const isOpenText = rawType === "open_text" || rawType === "text" || rawType === "textarea" || rawType === "open";
-          const isHidden = q.is_active === false || q.is_hidden === true;
+          const rawType = q.section_type || q.question_type || q.type || "rating";
+          const isOpenText = isOpenQuestionType(rawType);
+          const isHidden = q.is_active === false || q.is_hidden === true || q.is_deleted === true;
           return {
             id: q.id,
             _isNew: false,
             question_type: isOpenText ? "open_text" : "rating",
-            category: q.category || q.section_name || "",
-            question_text: q.question_text || q.text || q.label || "",
+            category: q.category || q.category_name || q.section_name || q.group_name || "",
+            question_text: q.question_text || q.text || q.label || q.title || "",
             is_overall: Boolean(q.is_overall || q.is_overall_question),
-            is_required: typeof q.is_required === "boolean" ? q.is_required : typeof q.required === "boolean" ? q.required : !isOpenText,
+            is_required:
+              typeof q.is_required === "boolean"
+                ? q.is_required
+                : typeof q.required === "boolean"
+                ? q.required
+                : !isOpenText,
             min_length: Number(q.min_length || 0),
-            sort_order: Number(q.sort_order ?? q.order_index ?? idx + 1),
+            sort_order: Number(q.sort_order ?? q.order_index ?? q.display_order ?? idx + 1),
             is_active: !isHidden
           };
         })
@@ -1913,7 +1980,6 @@
         return;
       }
 
-      // ตรวจสอบรหัสกิจกรรมซ้ำกับรายการที่มีอยู่แล้วก่อนยิงเข้าฐานข้อมูล
       const duplicateLocal = (State.adminActivities || []).find(
         (a) =>
           String(a.id) !== String(State.editingActivityId || "") &&
@@ -2007,7 +2073,6 @@
           const res = await safeMutateRows("activities", "insert", payload, null, true);
           droppedCols = res.droppedCols;
           savedActivityId = res.data.id;
-          // จดจำ ID ทันที เพื่อป้องกันการ Insert ซ้ำหากขั้นตอนบันทึกคำถามเกิด Error
           State.editingActivityId = savedActivityId;
         }
 
@@ -2017,6 +2082,7 @@
             const q = validQuestions[i];
             if (!q._isNew) {
               const qPatch = buildQuestionRow(qSchema, null, q, null);
+              delete qPatch.section_type;
               delete qPatch.question_type;
               delete qPatch.type;
               await safeMutateRows(questionsTableName, "update", qPatch, q.id, false);
