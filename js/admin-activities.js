@@ -20,6 +20,7 @@
   } = Utils;
 
   let isInitialized = false;
+  let isSavingActivity = false;
   let questionsTableName = "questions";
   let cachedActivitySchema = null;
   let cachedQuestionSchema = null;
@@ -170,9 +171,47 @@
     return 0;
   }
 
-  function generateActivityCode() {
-    const num = Math.floor(1000 + Math.random() * 9000);
-    return `ACT-${num}`;
+  // สร้างรหัสกิจกรรมแบบรันเลขต่อจากค่าสูงสุดโดยไม่ซ้ำกับรายการเดิม
+  function generateActivityCode(excludedCodes = [], forceRandom = false) {
+    const used = new Set(
+      (State.adminActivities || [])
+        .map((a) => getActCode(a).trim().toLowerCase())
+        .filter(Boolean)
+    );
+    (excludedCodes || []).forEach((c) => {
+      if (c) used.add(String(c).trim().toLowerCase());
+    });
+
+    if (!forceRandom) {
+      let maxNum = 1000;
+      used.forEach((c) => {
+        const m = c.match(/^act-(\d+)$/i);
+        if (m) {
+          const n = parseInt(m[1], 10);
+          if (Number.isFinite(n) && n > maxNum) maxNum = n;
+        }
+      });
+
+      let nextNum = maxNum + 1;
+      for (let i = 0; i < 500; i++) {
+        const candidate = `ACT-${nextNum}`;
+        if (!used.has(candidate.toLowerCase())) return candidate;
+        nextNum += 1;
+      }
+    }
+
+    for (let i = 0; i < 50; i++) {
+      const rand = Math.floor(10000 + Math.random() * 90000);
+      const candidate = `ACT-${rand}`;
+      if (!used.has(candidate.toLowerCase())) return candidate;
+    }
+    return `ACT-${String(Date.now()).slice(-6)}`;
+  }
+
+  function isDuplicateCodeError(err) {
+    const msg = String((err && err.message) || err || "").toLowerCase();
+    const code = String((err && err.code) || "");
+    return code === "23505" || msg.includes("activities_code_key") || (msg.includes("duplicate key") && msg.includes("code"));
   }
 
   function cloneDefaultQuestions() {
@@ -299,7 +338,6 @@
     if (schema.coAdminIds) payload[schema.coAdminIds] = data.coAdminIds;
     if (isInsert && schema.createdBy && data.createdBy) payload[schema.createdBy] = data.createdBy;
 
-    // รองรับทั้งรูปแบบ JSONB และคอลัมน์ Boolean แยกช่อง
     if (schema.generalJson) {
       payload[schema.generalJson] = {
         student_id: data.collectStudentId,
@@ -333,7 +371,6 @@
     return row;
   }
 
-  // เรียก Insert/Update พร้อมระบบแก้คอลัมน์ไม่ตรง Schema Cache อัตโนมัติ
   async function safeMutateRows(tableName, mode, rawPayload, matchId = null, returnSingle = false) {
     const aliasFallbacks = {
       code: "activity_code",
@@ -952,7 +989,6 @@
           }));
         }
 
-        // เรียงตามวันที่จัดกิจกรรมล่าสุดขึ้นก่อน
         rows.sort((a, b) => String(getActDate(b)).localeCompare(String(getActDate(a))));
 
         State.adminActivities = rows;
@@ -1279,33 +1315,48 @@
         const questions = await AdminActivities.fetchQuestionsForActivity(act.id);
         const flags = getGeneralFieldFlags(act);
 
-        const newPayload = buildActivityPayload(
-          schema,
-          {
-            title: `${act.title} (สำเนา)`,
-            code: generateActivityCode(),
-            organizer: getActOrganizer(act),
-            eventDate: getActDate(act) || new Date().toISOString().slice(0, 10),
-            location: getActLocation(act),
-            academicYear: act.academic_year || deriveThaiYears().academicYear,
-            fiscalYear: act.fiscal_year || deriveThaiYears().fiscalYear,
-            targetCount: Number(act.target_count || 0),
-            isOpen: false,
-            openAt: null,
-            closeAt: null,
-            posterUrl: getActPosterUrl(act) || null,
-            collectStudentId: flags.student_id,
-            collectFaculty: flags.faculty,
-            collectYearLevel: flags.year_level,
-            collectGender: flags.gender,
-            collectRole: flags.role,
-            coAdminIds: Array.isArray(act.co_admin_ids) ? act.co_admin_ids : [],
-            createdBy: State.user ? State.user.id : null
-          },
-          true
-        );
+        let inserted = null;
+        const triedCodes = [];
 
-        const { data: inserted } = await safeMutateRows("activities", "insert", newPayload, null, true);
+        for (let attempt = 0; attempt < 4; attempt++) {
+          const nextCode = generateActivityCode(triedCodes, attempt > 0);
+          triedCodes.push(nextCode);
+
+          const newPayload = buildActivityPayload(
+            schema,
+            {
+              title: `${act.title} (สำเนา)`,
+              code: nextCode,
+              organizer: getActOrganizer(act),
+              eventDate: getActDate(act) || new Date().toISOString().slice(0, 10),
+              location: getActLocation(act),
+              academicYear: act.academic_year || deriveThaiYears().academicYear,
+              fiscalYear: act.fiscal_year || deriveThaiYears().fiscalYear,
+              targetCount: Number(act.target_count || 0),
+              isOpen: false,
+              openAt: null,
+              closeAt: null,
+              posterUrl: getActPosterUrl(act) || null,
+              collectStudentId: flags.student_id,
+              collectFaculty: flags.faculty,
+              collectYearLevel: flags.year_level,
+              collectGender: flags.gender,
+              collectRole: flags.role,
+              coAdminIds: Array.isArray(act.co_admin_ids) ? act.co_admin_ids : [],
+              createdBy: State.user ? State.user.id : null
+            },
+            true
+          );
+
+          try {
+            const res = await safeMutateRows("activities", "insert", newPayload, null, true);
+            inserted = res.data;
+            break;
+          } catch (insErr) {
+            if (isDuplicateCodeError(insErr) && attempt < 3) continue;
+            throw insErr;
+          }
+        }
 
         if (questions.length > 0 && inserted && inserted.id) {
           const qRows = questions
@@ -1350,7 +1401,6 @@
       }
 
       if (res.error) {
-        // Fallback กรณีไม่มีคอลัมน์ sort_order
         res = await sb.from(questionsTableName).select("*").eq("activity_id", activityId);
       }
       if (res.error) throw res.error;
@@ -1408,18 +1458,15 @@
       $("edit-target-count").value = act ? Number(act.target_count || 0) : 100;
       $("edit-is-open").checked = act ? isActOpen(act) : true;
 
-      // เติมวัน–เวลาเปิด–ปิดการทำแบบประเมิน
       if ($("edit-open-at")) $("edit-open-at").value = act ? toLocalDatetimeInputValue(getActOpenAt(act)) : "";
       if ($("edit-close-at")) $("edit-close-at").value = act ? toLocalDatetimeInputValue(getActCloseAt(act)) : "";
 
-      // เติมสวิตช์ข้อมูลทั่วไป 5 ช่อง
       $("edit-collect-student-id").checked = flags.student_id;
       $("edit-collect-faculty").checked = flags.faculty;
       $("edit-collect-year-level").checked = flags.year_level;
       $("edit-collect-gender").checked = flags.gender;
       $("edit-collect-role").checked = flags.role;
 
-      // พรีวิวโปสเตอร์
       const posterFile = $("edit-poster-file");
       if (posterFile) posterFile.value = "";
       const existingPoster = act ? getActPosterUrl(act) : "";
@@ -1837,11 +1884,12 @@
     },
 
     async handleSaveActivity() {
-      if (!sb) return;
+      if (!sb || isSavingActivity) return;
       AdminActivities.syncQuestionsFromDom();
 
       const title = $("edit-title").value.trim();
-      const code = $("edit-code").value.trim() || generateActivityCode();
+      const codeInput = $("edit-code");
+      const code = (codeInput ? codeInput.value.trim() : "") || generateActivityCode();
       const organizer = $("edit-organizer").value.trim();
       const eventDate = $("edit-date").value;
       const location = $("edit-location").value.trim();
@@ -1865,6 +1913,26 @@
         return;
       }
 
+      // ตรวจสอบรหัสกิจกรรมซ้ำกับรายการที่มีอยู่แล้วก่อนยิงเข้าฐานข้อมูล
+      const duplicateLocal = (State.adminActivities || []).find(
+        (a) =>
+          String(a.id) !== String(State.editingActivityId || "") &&
+          getActCode(a).trim().toLowerCase() === code.toLowerCase()
+      );
+      if (duplicateLocal) {
+        const suggested = generateActivityCode([code]);
+        if (codeInput) {
+          codeInput.value = suggested;
+          codeInput.focus();
+        }
+        Utils.showToast(
+          `รหัสกิจกรรม "${code}" ซ้ำกับ "${duplicateLocal.title}" ระบบเปลี่ยนเป็น "${suggested}" ให้แล้ว กดบันทึกอีกครั้งได้เลย`,
+          "warning",
+          6000
+        );
+        return;
+      }
+
       const validQuestions = State.editingQuestions.filter((q) => q.question_text.trim().length > 0);
       if (!validQuestions.length) {
         Utils.showToast("กรุณาระบุข้อคำถามอย่างน้อย 1 ข้อ", "warning");
@@ -1874,6 +1942,9 @@
       const coAdminIds = Array.from(document.querySelectorAll("input[name='edit-coadmin']:checked")).map(
         (el) => el.value
       );
+
+      isSavingActivity = true;
+      const wasEdit = Boolean(State.editingActivityId);
 
       try {
         Utils.setLoading(true, "กำลังบันทึกกิจกรรมและชุดคำถาม...");
@@ -1936,10 +2007,12 @@
           const res = await safeMutateRows("activities", "insert", payload, null, true);
           droppedCols = res.droppedCols;
           savedActivityId = res.data.id;
+          // จดจำ ID ทันที เพื่อป้องกันการ Insert ซ้ำหากขั้นตอนบันทึกคำถามเกิด Error
+          State.editingActivityId = savedActivityId;
         }
 
         // บันทึกชุดคำถามตามกติกา Safe Edit
-        if (State.editingActivityId && State.editingHasResponses) {
+        if (wasEdit && State.editingHasResponses) {
           for (let i = 0; i < validQuestions.length; i++) {
             const q = validQuestions[i];
             if (!q._isNew) {
@@ -1953,7 +2026,7 @@
             }
           }
         } else {
-          if (State.editingActivityId) {
+          if (savedActivityId) {
             const { error: delQErr } = await sb
               .from(questionsTableName)
               .delete()
@@ -1968,7 +2041,7 @@
         }
 
         await Utils.logAudit(
-          State.editingActivityId ? "update_activity" : "create_activity",
+          wasEdit ? "update_activity" : "create_activity",
           "activity",
           savedActivityId,
           { title, code, safe_edit: State.editingHasResponses }
@@ -1994,8 +2067,22 @@
         if (global.CSPD.PublicApp) global.CSPD.PublicApp.loadPublicActivities(false);
       } catch (err) {
         console.error("Save activity error:", err);
-        Utils.showToast(`บันทึกกิจกรรมไม่สำเร็จ: ${err.message || err}`, "error", 5500);
+        if (isDuplicateCodeError(err)) {
+          const freshCode = generateActivityCode([code], true);
+          if (codeInput) {
+            codeInput.value = freshCode;
+            codeInput.focus();
+          }
+          Utils.showToast(
+            `รหัสกิจกรรม "${code}" ซ้ำกับข้อมูลที่มีอยู่ในฐานข้อมูล ระบบเปลี่ยนเป็น "${freshCode}" ให้แล้ว กรุณากดบันทึกอีกครั้ง`,
+            "warning",
+            6500
+          );
+        } else {
+          Utils.showToast(`บันทึกกิจกรรมไม่สำเร็จ: ${err.message || err}`, "error", 5500);
+        }
       } finally {
+        isSavingActivity = false;
         Utils.setLoading(false);
       }
     },
