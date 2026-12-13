@@ -200,19 +200,19 @@
     };
   }
 
-  function normalizeQuestion(q, idx) {
-    const rawType = String(q.question_type || q.type || "rating").toLowerCase();
-    const isOpenText = rawType === "open_text" || rawType === "text" || rawType === "textarea" || rawType === "open";
+ function normalizeQuestion(q, idx) {
+    const rawType = String(q.section_type || q.question_type || q.type || "rating").toLowerCase();
+    const isOpenText = /open|text|feedback|comment|suggest|essay|part_?3|sec_?3/.test(rawType);
     const isHidden = q.is_active === false || q.is_hidden === true || q.is_deleted === true;
     return {
       id: String(q.id || `q-${idx + 1}`),
       question_type: isOpenText ? "open_text" : "rating",
-      category: String(q.category || q.section_name || "").trim(),
-      question_text: String(q.question_text || q.text || q.label || "").trim(),
+      category: String(q.category || q.category_name || q.section_name || q.group_name || "").trim(),
+      question_text: String(q.question_text || q.text || q.label || q.title || "").trim(),
       is_overall: Boolean(q.is_overall || q.is_overall_question),
-      is_required: typeof q.is_required === "boolean" ? q.is_required : !isOpenText,
+      is_required: typeof q.is_required === "boolean" ? q.is_required : typeof q.required === "boolean" ? q.required : !isOpenText,
       min_length: Number(q.min_length || 0),
-      sort_order: Number(q.sort_order ?? q.order_index ?? idx + 1),
+      sort_order: Number(q.sort_order ?? q.order_index ?? q.display_order ?? idx + 1),
       is_active: !isHidden
     };
   }
