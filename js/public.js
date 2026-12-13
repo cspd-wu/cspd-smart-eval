@@ -1,5 +1,6 @@
 /* ==========================================================================
-   CSPD Smart Eval — Public Home, 3-Section Dynamic Evaluation & Digital Slip
+   CSPD Smart Eval — Public Home, Schedule Window Check,
+   3-Section Dynamic Evaluation, Auto-RPC Discovery & Digital Slip
    ศูนย์ส่งเสริมและพัฒนานักศึกษา มหาวิทยาลัยวลัยลักษณ์
    ========================================================================== */
 
@@ -7,6 +8,7 @@
   "use strict";
 
   const {
+    CONFIG,
     FACULTIES,
     YEAR_LEVELS,
     GENDERS,
@@ -26,7 +28,7 @@
   const DEMO_ACTIVITIES = [
     {
       id: "demo-1",
-      activity_code: "DEMO-01",
+      code: "DEMO-01",
       title: "โครงการปฐมนิเทศและเสริมสร้างทักษะผู้นำนักศึกษา ประจำปีการศึกษา 2569",
       organizer: "ฝ่ายพัฒนากิจกรรมสร้างสรรค์ ศูนย์ส่งเสริมและพัฒนานักศึกษา",
       event_date: "2026-12-18",
@@ -50,7 +52,7 @@
     },
     {
       id: "demo-2",
-      activity_code: "DEMO-02",
+      code: "DEMO-02",
       title: "มหกรรมการแข่งขันกีฬาและสานสัมพันธ์นักศึกษา (แบบแบ่งหมวดหมู่ + ครบ 5 ช่อง)",
       organizer: "องค์การบริหาร องค์การนักศึกษา มหาวิทยาลัยวลัยลักษณ์",
       event_date: "2026-12-22",
@@ -132,7 +134,7 @@
     },
     {
       id: "demo-3",
-      activity_code: "DEMO-03",
+      code: "DEMO-03",
       title: "กิจกรรมเสวนาเปิดโลกอาชีพ (ปิดข้อมูลทั่วไปทุกช่อง — ซ่อนส่วนที่ 1 อัตโนมัติ)",
       organizer: "ชมรมวิชาการและพัฒนาศักยภาพนักศึกษา",
       event_date: "2026-12-25",
@@ -157,33 +159,102 @@
   ];
 
   // =========================================================================
-  // Helpers สำหรับอ่านฟิลด์กิจกรรมอย่างยืดหยุ่น (รองรับ Schema จริงบน Supabase)
+  // Helpers สำหรับอ่านฟิลด์กิจกรรมและตรวจสอบช่วงเวลาเปิด–ปิดรับประเมิน
   // =========================================================================
-  function isActivityOpen(act) {
+  function isActivityManuallyOpen(act) {
     if (!act) return false;
     if (typeof act.is_open === "boolean") return act.is_open;
     if (typeof act.status === "string") return act.status.toLowerCase() === "open";
     return true;
   }
 
+  function getActivityOpenAt(act) {
+    return (
+      (act &&
+        (act.open_at ||
+          act.eval_open_at ||
+          act.start_at ||
+          act.eval_start_at ||
+          act.open_time ||
+          act.start_time ||
+          act.open_datetime)) ||
+      null
+    );
+  }
+
+  function getActivityCloseAt(act) {
+    return (
+      (act &&
+        (act.close_at ||
+          act.eval_close_at ||
+          act.end_at ||
+          act.eval_end_at ||
+          act.close_time ||
+          act.end_time ||
+          act.close_datetime)) ||
+      null
+    );
+  }
+
+  function getActivityAvailability(act) {
+    if (!act) {
+      return { allowed: false, state: "not_found", reason: "ไม่พบกิจกรรมนี้ในระบบ" };
+    }
+    if (!isActivityManuallyOpen(act)) {
+      return {
+        allowed: false,
+        state: "closed",
+        reason: `กิจกรรม "${act.title}" ปิดรับการประเมินเรียบร้อยแล้ว ขอบคุณที่ให้ความสนใจ`
+      };
+    }
+
+    const now = Date.now();
+    const openAt = getActivityOpenAt(act);
+    const closeAt = getActivityCloseAt(act);
+
+    if (openAt) {
+      const openMs = new Date(openAt).getTime();
+      if (Number.isFinite(openMs) && now < openMs) {
+        return {
+          allowed: false,
+          state: "scheduled",
+          reason: `กิจกรรม "${act.title}" ยังไม่เปิดรับการประเมิน (จะเปิดรับวันที่ ${formatThaiDateTime(openAt)})`
+        };
+      }
+    }
+
+    if (closeAt) {
+      const closeMs = new Date(closeAt).getTime();
+      if (Number.isFinite(closeMs) && now > closeMs) {
+        return {
+          allowed: false,
+          state: "expired",
+          reason: `หมดเวลาทำแบบประเมินกิจกรรม "${act.title}" แล้ว (ปิดรับเมื่อวันที่ ${formatThaiDateTime(closeAt)})`
+        };
+      }
+    }
+
+    return { allowed: true, state: "open", reason: "" };
+  }
+
   function getActivityCode(act) {
-    return (act && (act.activity_code || act.code)) || "";
+    return (act && (act.code || act.activity_code)) || "";
   }
 
   function getActivityOrganizer(act) {
-    return (act && (act.organizer || act.organizer_unit || act.organization)) || "-";
+    return (act && (act.organizer || act.organizer_unit || act.organization || act.department)) || "-";
   }
 
   function getActivityLocation(act) {
-    return (act && (act.location || act.venue)) || "-";
+    return (act && (act.location || act.venue || act.place)) || "-";
   }
 
   function getActivityDate(act) {
-    return (act && (act.event_date || act.activity_date)) || "";
+    return (act && (act.event_date || act.activity_date || act.date)) || "";
   }
 
   function getGeneralFieldFlags(act) {
-    const cfg = (act && (act.general_fields || act.form_config || act)) || {};
+    const cfg = (act && (act.general_fields || act.form_config || act.fields_config || act)) || {};
     const pickBool = (keys, fallback) => {
       for (const k of keys) {
         if (typeof cfg[k] === "boolean") return cfg[k];
@@ -200,7 +271,7 @@
     };
   }
 
- function normalizeQuestion(q, idx) {
+  function normalizeQuestion(q, idx) {
     const rawType = String(q.section_type || q.question_type || q.type || "rating").toLowerCase();
     const isOpenText = /open|text|feedback|comment|suggest|essay|part_?3|sec_?3/.test(rawType);
     const isHidden = q.is_active === false || q.is_hidden === true || q.is_deleted === true;
@@ -210,11 +281,33 @@
       category: String(q.category || q.category_name || q.section_name || q.group_name || "").trim(),
       question_text: String(q.question_text || q.text || q.label || q.title || "").trim(),
       is_overall: Boolean(q.is_overall || q.is_overall_question),
-      is_required: typeof q.is_required === "boolean" ? q.is_required : typeof q.required === "boolean" ? q.required : !isOpenText,
+      is_required:
+        typeof q.is_required === "boolean"
+          ? q.is_required
+          : typeof q.required === "boolean"
+          ? q.required
+          : !isOpenText,
       min_length: Number(q.min_length || 0),
       sort_order: Number(q.sort_order ?? q.order_index ?? q.display_order ?? idx + 1),
       is_active: !isHidden
     };
+  }
+
+  function getDeviceToken() {
+    const key = "cspd_smart_eval_device_token";
+    try {
+      let token = localStorage.getItem(key);
+      if (!token) {
+        token =
+          global.crypto && typeof global.crypto.randomUUID === "function"
+            ? global.crypto.randomUUID()
+            : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+        localStorage.setItem(key, token);
+      }
+      return token;
+    } catch (_) {
+      return `dev-${Date.now()}`;
+    }
   }
 
   function getDeviceSlipKey(activityId) {
@@ -238,9 +331,9 @@
     }
   }
 
-  // เก็บคำตอบสเกลคะแนนปัจจุบันขณะกรอกฟอร์ม
   let selectedRatings = {};
   let isInitialized = false;
+  let cachedSubmitRpcSpec = undefined;
 
   // =========================================================================
   // PublicApp Module
@@ -323,15 +416,15 @@
       Utils.setConnectionStatus("connecting", "กำลังเชื่อมต่อ...");
 
       try {
-        const { data, error } = await sb
-          .from("activities")
-          .select("*")
-          .order("event_date", { ascending: false });
-
+        const { data, error } = await sb.from("activities").select("*");
         if (error) throw error;
 
-        State.publicActivities = (data || []).filter(isActivityOpen);
-        Utils.setConnectionStatus("connected", "เชื่อมต่อฐานข้อมูลแล้ว");
+        const openNow = (data || [])
+          .filter((act) => getActivityAvailability(act).allowed)
+          .sort((a, b) => String(getActivityDate(b)).localeCompare(String(getActivityDate(a))));
+
+        State.publicActivities = openNow;
+        Utils.setConnectionStatus("connected", "เชื่อมต่อ Supabase แล้ว");
 
         if (showToastOnDone) {
           Utils.showToast("อัปเดตรายการกิจกรรมเรียบร้อยแล้ว", "success");
@@ -388,8 +481,9 @@
           const organizer = getActivityOrganizer(act);
           const location = getActivityLocation(act);
           const dateText = formatThaiDate(getActivityDate(act));
+          const closeAt = getActivityCloseAt(act);
           const fallbackSvg = getDefaultPosterSvg(act.title, organizer);
-          const posterSrc = act.poster_url || fallbackSvg;
+          const posterSrc = act.poster_url || act.cover_url || fallbackSvg;
 
           return `
             <article
@@ -432,6 +526,16 @@
                     <span class="text-pink-500">📍</span>
                     <span class="line-clamp-1">${escapeHtml(location)}</span>
                   </div>
+                  ${
+                    closeAt
+                      ? `
+                        <div class="flex items-center gap-2 text-amber-700 font-medium">
+                          <span>⏰</span>
+                          <span>ปิดรับ: ${escapeHtml(formatThaiDateTime(closeAt))}</span>
+                        </div>
+                      `
+                      : ""
+                  }
                 </div>
 
                 <button
@@ -477,7 +581,6 @@
 
       selectedRatings = {};
 
-      // กรณีโหมด Demo
       const demoItem = DEMO_ACTIVITIES.find((d) => d.id === activityId);
       if (demoItem) {
         State.currentActivity = demoItem;
@@ -499,10 +602,9 @@
           return;
         }
 
-        if (!isActivityOpen(payload.activity)) {
-          PublicApp.showClosedState(
-            `กิจกรรม "${payload.activity.title}" ปิดรับการประเมินเรียบร้อยแล้ว ขอบคุณที่ให้ความสนใจ`
-          );
+        const availability = getActivityAvailability(payload.activity);
+        if (!availability.allowed) {
+          PublicApp.showClosedState(availability.reason);
           return;
         }
 
@@ -514,7 +616,6 @@
         State.currentActivity = payload.activity;
         State.currentQuestions = activeQuestions;
 
-        // ตรวจสอบการส่งซ้ำบนอุปกรณ์เดิม (เฉพาะกิจกรรมที่ปิดการกรอกรหัสนักศึกษา)
         const flags = getGeneralFieldFlags(payload.activity);
         if (!flags.student_id) {
           const prevSlip = getSavedDeviceSlip(payload.activity.id);
@@ -535,21 +636,15 @@
     },
 
     async fetchActivityWithQuestions(activityId) {
-      // 1) ลองเรียกผ่าน RPC get_activity_for_evaluation ก่อน (เร็วและปลอดภัย)
       let rpcData = null;
-      let rpcErr = null;
 
       const tryRpc = await sb.rpc("get_activity_for_evaluation", { p_activity_id: activityId });
       if (!tryRpc.error && tryRpc.data) {
         rpcData = tryRpc.data;
-      } else {
-        rpcErr = tryRpc.error;
-        if (rpcErr && rpcErr.code === "PGRST202") {
-          const retryRpc = await sb.rpc("get_activity_for_evaluation", { activity_id: activityId });
-          if (!retryRpc.error && retryRpc.data) {
-            rpcData = retryRpc.data;
-            rpcErr = null;
-          }
+      } else if (tryRpc.error && tryRpc.error.code === "PGRST202") {
+        const retryRpc = await sb.rpc("get_activity_for_evaluation", { activity_id: activityId });
+        if (!retryRpc.error && retryRpc.data) {
+          rpcData = retryRpc.data;
         }
       }
 
@@ -560,15 +655,11 @@
             questions: Array.isArray(rpcData.questions) ? rpcData.questions : []
           };
         }
-        if (Array.isArray(rpcData) && rpcData.length > 0) {
-          const row = rpcData[0];
-          if (row.activity) {
-            return { activity: row.activity, questions: row.questions || [] };
-          }
+        if (Array.isArray(rpcData) && rpcData.length > 0 && rpcData[0].activity) {
+          return { activity: rpcData[0].activity, questions: rpcData[0].questions || [] };
         }
       }
 
-      // 2) Fallback: คิวรีตรงจากตาราง activities และ questions
       const { data: act, error: actErr } = await sb
         .from("activities")
         .select("*")
@@ -579,20 +670,11 @@
       if (!act) return null;
 
       let questions = [];
-      const qRes = await sb
-        .from("questions")
-        .select("*")
-        .eq("activity_id", activityId)
-        .order("sort_order", { ascending: true });
-
+      const qRes = await sb.from("activity_questions").select("*").eq("activity_id", activityId);
       if (!qRes.error && Array.isArray(qRes.data)) {
         questions = qRes.data;
       } else {
-        const altRes = await sb
-          .from("activity_questions")
-          .select("*")
-          .eq("activity_id", activityId)
-          .order("sort_order", { ascending: true });
+        const altRes = await sb.from("questions").select("*").eq("activity_id", activityId);
         if (!altRes.error && Array.isArray(altRes.data)) {
           questions = altRes.data;
         }
@@ -623,16 +705,16 @@
       const formWrap = $("eval-form-container");
       if (formWrap) formWrap.classList.remove("hidden");
 
-      // Header โปสเตอร์และข้อมูลกิจกรรม
       const organizer = getActivityOrganizer(act);
       const location = getActivityLocation(act);
       const code = getActivityCode(act);
       const dateText = formatThaiDate(getActivityDate(act));
+      const closeAt = getActivityCloseAt(act);
       const fallbackSvg = getDefaultPosterSvg(act.title, organizer);
 
       const posterImg = $("eval-poster-img");
       if (posterImg) {
-        posterImg.src = act.poster_url || fallbackSvg;
+        posterImg.src = act.poster_url || act.cover_url || fallbackSvg;
         posterImg.alt = act.title;
         posterImg.onerror = () => {
           posterImg.onerror = null;
@@ -663,10 +745,14 @@
           <span>📅 ${escapeHtml(dateText)}</span>
           <span class="hidden sm:inline text-violet-300">•</span>
           <span>📍 ${escapeHtml(location)}</span>
+          ${
+            closeAt
+              ? `<span class="hidden sm:inline text-violet-300">•</span><span class="text-amber-700 font-medium">⏰ ปิดรับ: ${escapeHtml(formatThaiDateTime(closeAt))}</span>`
+              : ""
+          }
         `;
       }
 
-      // ส่วนที่ 1: ข้อมูลทั่วไป (ซ่อนอัตโนมัติถ้าปิดทุกช่อง)
       const flags = getGeneralFieldFlags(act);
       const hasAnyGeneral = Object.values(flags).some(Boolean);
       const secGeneral = $("eval-section-general");
@@ -767,7 +853,6 @@
 
           generalFieldsWrap.innerHTML = blocks.join("");
 
-          // ตัวกรองเฉพาะตัวเลข 8 หลักพร้อมตัวนับ Real-time
           const sidInput = $("input-student-id");
           const sidCounter = $("student-id-counter");
           if (sidInput && sidCounter) {
@@ -790,7 +875,6 @@
         }
       }
 
-      // รันเลขลำดับส่วนอัตโนมัติ (กรณีซ่อนส่วนที่ 1 ให้ส่วนความพึงพอใจขึ้นเป็นส่วนที่ 1 แทน)
       const ratingStep = hasAnyGeneral ? 2 : 1;
       const openStep = hasAnyGeneral ? 3 : 2;
       const ratingStepBadge = $("eval-rating-step-badge");
@@ -798,7 +882,6 @@
       if (ratingStepBadge) ratingStepBadge.textContent = `ส่วนที่ ${ratingStep}`;
       if (openStepBadge) openStepBadge.textContent = `ส่วนที่ ${openStep}`;
 
-      // ส่วนที่ 2: ข้อคำถามความพึงพอใจ (สเกล 1–5)
       const ratingQuestions = questions.filter((q) => q.question_type === "rating");
       const ratingContainer = $("eval-rating-questions");
       const secRating = $("eval-section-rating");
@@ -866,7 +949,6 @@
 
         ratingContainer.innerHTML = html;
 
-        // ผูกคลิกปุ่มคะแนน 1–5
         ratingContainer.querySelectorAll(".rating-btn").forEach((btn) => {
           btn.addEventListener("click", () => {
             const qid = btn.getAttribute("data-qid");
@@ -887,7 +969,6 @@
         PublicApp.updateRatingProgress(ratingQuestions);
       }
 
-      // ส่วนที่ 3: ข้อคำถามปลายเปิด / ข้อเสนอแนะ
       const openQuestions = questions.filter((q) => q.question_type === "open_text");
       const openContainer = $("eval-open-questions");
       const secOpen = $("eval-section-open");
@@ -959,12 +1040,20 @@
     },
 
     // =======================================================================
-    // ตรวจสอบข้อมูล (Validation) และส่งคำตอบไปยัง Supabase RPC
+    // ตรวจสอบข้อมูลและส่งคำตอบ (พร้อม Auto-Discover พารามิเตอร์ของ submit_evaluation)
     // =======================================================================
     async handleSubmitEvaluation() {
       const act = State.currentActivity;
       const questions = State.currentQuestions || [];
       if (!act) return;
+
+      if (!String(act.id).startsWith("demo-")) {
+        const availability = getActivityAvailability(act);
+        if (!availability.allowed) {
+          PublicApp.showClosedState(availability.reason);
+          return;
+        }
+      }
 
       const flags = getGeneralFieldFlags(act);
       let firstInvalidEl = null;
@@ -976,7 +1065,6 @@
         }
       };
 
-      // 1) ตรวจสอบส่วนที่ 1: ข้อมูลทั่วไป
       let studentId = null;
       let faculty = null;
       let yearLevel = null;
@@ -1015,8 +1103,10 @@
         if (!role) markInvalid(el, "กรุณาเลือกสถานะผู้เข้าร่วม");
       }
 
-      // 2) ตรวจสอบส่วนที่ 2: ข้อคำถามสเกล 1–5
       const answersPayload = [];
+      const ratingAnswers = [];
+      const openAnswers = [];
+
       const ratingQuestions = questions.filter((q) => q.question_type === "rating");
       ratingQuestions.forEach((q, idx) => {
         const score = selectedRatings[q.id];
@@ -1024,16 +1114,18 @@
         if (q.is_required && !Number.isFinite(score)) {
           markInvalid(wrap, `กรุณาให้คะแนนความพึงพอใจข้อที่ ${idx + 1}`);
         } else if (Number.isFinite(score)) {
-          answersPayload.push({
+          const item = {
             question_id: String(q.id),
             score,
             rating_value: score,
-            rating: score
-          });
+            rating: score,
+            score_value: score
+          };
+          answersPayload.push(item);
+          ratingAnswers.push(item);
         }
       });
 
-      // 3) ตรวจสอบส่วนที่ 3: ข้อคำถามปลายเปิด
       const openQuestions = questions.filter((q) => q.question_type === "open_text");
       openQuestions.forEach((q, idx) => {
         const ta = $(`input-open-${q.id}`);
@@ -1044,12 +1136,15 @@
         } else if (minLen > 0 && (q.is_required || text.length > 0) && text.length < minLen) {
           markInvalid(ta, `กรุณากรอกข้อเสนอแนะข้อที่ ${idx + 1} อย่างน้อย ${minLen} ตัวอักษร`);
         } else if (text) {
-          answersPayload.push({
+          const item = {
             question_id: String(q.id),
             text_value: text,
             answer_text: text,
-            text_answer: text
-          });
+            text_answer: text,
+            open_text: text
+          };
+          answersPayload.push(item);
+          openAnswers.push(item);
         }
       });
 
@@ -1059,7 +1154,6 @@
         return;
       }
 
-      // 4) ส่งข้อมูลจริงหรือจำลองกรณี Demo Mode
       const submitBtn = $("btn-submit-eval");
       const originalBtnText = submitBtn ? submitBtn.innerHTML : "";
       if (submitBtn) {
@@ -1074,16 +1168,19 @@
         if (!String(act.id).startsWith("demo-")) {
           if (!sb) throw new Error("ไม่พบการเชื่อมต่อ Supabase");
 
-          const rpcResult = await PublicApp.callSubmitRpc({
+          const rpcResultRaw = await PublicApp.callSubmitRpc({
             activityId: act.id,
             studentId,
             faculty,
             yearLevel,
             gender,
             role,
-            answersPayload
+            answersPayload,
+            ratingAnswers,
+            openAnswers
           });
 
+          const rpcResult = Array.isArray(rpcResultRaw) ? rpcResultRaw[0] : rpcResultRaw;
           if (rpcResult) {
             if (typeof rpcResult === "string") {
               slipCode = rpcResult;
@@ -1126,7 +1223,7 @@
         ) {
           Utils.showToast("รหัสนักศึกษานี้ได้ส่งแบบประเมินกิจกรรมนี้ไปแล้ว ไม่สามารถส่งซ้ำได้", "warning", 5000);
         } else {
-          Utils.showToast(`บันทึกไม่สำเร็จ: ${rawMsg || "กรุณาลองใหม่อีกครั้ง"}`, "error", 5000);
+          Utils.showToast(`บันทึกไม่สำเร็จ: ${rawMsg || "กรุณาลองใหม่อีกครั้ง"}`, "error", 5500);
         }
       } finally {
         if (submitBtn) {
@@ -1136,38 +1233,194 @@
       }
     },
 
-    async callSubmitRpc({ activityId, studentId, faculty, yearLevel, gender, role, answersPayload }) {
-      // ชุดพารามิเตอร์มาตรฐานของ submit_evaluation
-      const primaryArgs = {
-        p_activity_id: activityId,
-        p_student_id: studentId,
-        p_faculty: faculty,
-        p_year_level: yearLevel,
-        p_gender: gender,
-        p_role: role,
-        p_answers: answersPayload
-      };
+    async discoverSubmitRpcSpec() {
+      if (cachedSubmitRpcSpec !== undefined) return cachedSubmitRpcSpec;
+      try {
+        const res = await fetch(`${CONFIG.SUPABASE_URL}/rest/v1/`, {
+          method: "GET",
+          headers: {
+            apikey: CONFIG.SUPABASE_PUBLISHABLE_KEY,
+            Authorization: `Bearer ${CONFIG.SUPABASE_PUBLISHABLE_KEY}`,
+            Accept: "application/openapi+json"
+          }
+        });
+        if (!res.ok) {
+          cachedSubmitRpcSpec = null;
+          return null;
+        }
+        const spec = await res.json();
+        const paths = (spec && spec.paths) || {};
+        let rpcPath = paths["/rpc/submit_evaluation"] ? "/rpc/submit_evaluation" : null;
+        if (!rpcPath) {
+          rpcPath = Object.keys(paths).find((p) => /^\/rpc\/.*submit.*eval/i.test(p)) || null;
+        }
+        if (!rpcPath || !paths[rpcPath] || !paths[rpcPath].post) {
+          cachedSubmitRpcSpec = null;
+          return null;
+        }
 
-      const res1 = await sb.rpc("submit_evaluation", primaryArgs);
-      if (!res1.error) return res1.data;
-
-      // หากติด PGRST202 (ชื่อพารามิเตอร์ต่างกัน เช่น p_status แทน p_role) ให้ลองชุดสำรองอัตโนมัติ
-      if (res1.error.code === "PGRST202") {
-        const altArgs = {
-          p_activity_id: activityId,
-          p_student_id: studentId,
-          p_faculty: faculty,
-          p_year_level: yearLevel,
-          p_gender: gender,
-          p_status: role,
-          p_answers: answersPayload
+        const postDef = paths[rpcPath].post;
+        const bodyParam = (postDef.parameters || []).find((p) => p.in === "body" && p.schema);
+        const props = (bodyParam && bodyParam.schema && bodyParam.schema.properties) || {};
+        cachedSubmitRpcSpec = {
+          rpcName: rpcPath.replace(/^\/rpc\//, ""),
+          paramNames: Object.keys(props)
         };
-        const res2 = await sb.rpc("submit_evaluation", altArgs);
-        if (!res2.error) return res2.data;
-        throw res2.error;
+        return cachedSubmitRpcSpec;
+      } catch (err) {
+        console.warn("OpenAPI RPC discovery skipped:", err);
+        cachedSubmitRpcSpec = null;
+        return null;
+      }
+    },
+
+    buildArgsForParamNames(paramNames, ctx) {
+      const demographicsObj = {
+        faculty: ctx.faculty,
+        year_level: ctx.yearLevel,
+        gender: ctx.gender,
+        role: ctx.role,
+        status: ctx.role,
+        participant_role: ctx.role,
+        participant_status: ctx.role
+      };
+      const deviceToken = getDeviceToken();
+      const args = {};
+
+      paramNames.forEach((rawName) => {
+        const key = String(rawName).toLowerCase();
+        if (/activity/.test(key)) {
+          args[rawName] = ctx.activityId;
+        } else if (/student/.test(key)) {
+          args[rawName] = ctx.studentId;
+        } else if (/faculty/.test(key)) {
+          args[rawName] = ctx.faculty;
+        } else if (/year/.test(key)) {
+          args[rawName] = ctx.yearLevel;
+        } else if (/gender|sex/.test(key)) {
+          args[rawName] = ctx.gender;
+        } else if (/demo|general|respondent_info|meta|profile/.test(key)) {
+          args[rawName] = demographicsObj;
+        } else if (/role|status|participant_type|respondent_type/.test(key)) {
+          args[rawName] = ctx.role;
+        } else if (/rating|score/.test(key)) {
+          args[rawName] = ctx.ratingAnswers;
+        } else if (/open|text|feedback|comment/.test(key)) {
+          args[rawName] = ctx.openAnswers;
+        } else if (/answer|response|item/.test(key)) {
+          args[rawName] = ctx.answersPayload;
+        } else if (/device|finger|client|token|hash|browser/.test(key)) {
+          args[rawName] = deviceToken;
+        } else if (/slip|ref/.test(key)) {
+          args[rawName] = Utils.generateDemoSlipCode();
+        } else {
+          args[rawName] = null;
+        }
+      });
+
+      return args;
+    },
+
+    async callSubmitRpc(ctx) {
+      // 1) ตรวจจับพารามิเตอร์จริงจาก OpenAPI ของ Supabase ก่อน (แม่นยำที่สุด)
+      const discovered = await PublicApp.discoverSubmitRpcSpec();
+      if (discovered && discovered.paramNames && discovered.paramNames.length > 0) {
+        const exactArgs = PublicApp.buildArgsForParamNames(discovered.paramNames, ctx);
+        const resExact = await sb.rpc(discovered.rpcName, exactArgs);
+        if (!resExact.error) return resExact.data;
+        if (resExact.error.code !== "PGRST202") throw resExact.error;
       }
 
-      throw res1.error;
+      // 2) Fallback: ลองชุดพารามิเตอร์มาตรฐานที่เป็นไปได้ทีละชุด
+      const deviceToken = getDeviceToken();
+      const demographicsObj = {
+        faculty: ctx.faculty,
+        year_level: ctx.yearLevel,
+        gender: ctx.gender,
+        role: ctx.role,
+        status: ctx.role
+      };
+
+      const candidatePayloads = [
+        {
+          p_activity_id: ctx.activityId,
+          p_student_id: ctx.studentId,
+          p_faculty: ctx.faculty,
+          p_year_level: ctx.yearLevel,
+          p_gender: ctx.gender,
+          p_participant_role: ctx.role,
+          p_answers: ctx.answersPayload
+        },
+        {
+          p_activity_id: ctx.activityId,
+          p_student_id: ctx.studentId,
+          p_faculty: ctx.faculty,
+          p_year_level: ctx.yearLevel,
+          p_gender: ctx.gender,
+          p_participant_status: ctx.role,
+          p_answers: ctx.answersPayload
+        },
+        {
+          p_activity_id: ctx.activityId,
+          p_student_id: ctx.studentId,
+          p_faculty: ctx.faculty,
+          p_year_level: ctx.yearLevel,
+          p_gender: ctx.gender,
+          p_respondent_status: ctx.role,
+          p_answers: ctx.answersPayload
+        },
+        {
+          p_activity_id: ctx.activityId,
+          p_student_id: ctx.studentId,
+          p_demographics: demographicsObj,
+          p_answers: ctx.answersPayload
+        },
+        {
+          p_activity_id: ctx.activityId,
+          p_student_id: ctx.studentId,
+          p_general_info: demographicsObj,
+          p_answers: ctx.answersPayload
+        },
+        {
+          p_activity_id: ctx.activityId,
+          p_student_id: ctx.studentId,
+          p_faculty: ctx.faculty,
+          p_year_level: ctx.yearLevel,
+          p_gender: ctx.gender,
+          p_role: ctx.role,
+          p_device_hash: deviceToken,
+          p_answers: ctx.answersPayload
+        },
+        {
+          p_activity_id: ctx.activityId,
+          p_student_id: ctx.studentId,
+          p_faculty: ctx.faculty,
+          p_year_level: ctx.yearLevel,
+          p_gender: ctx.gender,
+          p_status: ctx.role,
+          p_device_hash: deviceToken,
+          p_answers: ctx.answersPayload
+        },
+        {
+          p_activity_id: ctx.activityId,
+          p_student_id: ctx.studentId,
+          p_faculty: ctx.faculty,
+          p_year_level: ctx.yearLevel,
+          p_gender: ctx.gender,
+          p_role: ctx.role,
+          p_answers: ctx.answersPayload
+        }
+      ];
+
+      let lastErr = null;
+      for (const payload of candidatePayloads) {
+        const res = await sb.rpc("submit_evaluation", payload);
+        if (!res.error) return res.data;
+        lastErr = res.error;
+        if (res.error.code !== "PGRST202") throw res.error;
+      }
+
+      throw lastErr || new Error("ไม่พบฟังก์ชัน submit_evaluation ที่ตรงกับพารามิเตอร์ใน Supabase");
     },
 
     // =======================================================================
