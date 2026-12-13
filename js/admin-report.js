@@ -30,7 +30,7 @@
   let feedbackFilterModes = {}; // 'filtered' | 'pinned' | 'hidden'
   let printFeedbackModes = {}; // qId -> 'all' | 'pinned' | 'none'
   let answersTableName = "answers";
-  let questionsTableName = "questions";
+  let questionsTableName = "activity_questions";
 
   const PASTEL_BAR_COLORS = [
     "rgba(139, 92, 246, 0.82)",
@@ -305,14 +305,21 @@
           }
         }
         if (qRes.error) throw qRes.error;
-        const questions = (qRes.data || []).map((q, idx) => ({
-          id: String(q.id),
-          question_type: String(q.question_type || "rating").toLowerCase() === "open_text" ? "open_text" : "rating",
-          category: String(q.category || "").trim(),
-          question_text: String(q.question_text || "").trim(),
-          is_overall: Boolean(q.is_overall),
-          is_active: q.is_active !== false,
-          sort_order: Number(q.sort_order ?? idx + 1)
+const questions = (qRes.data || [])
+          .map((q, idx) => {
+            const rawType = String(q.section_type || q.question_type || q.type || "rating").toLowerCase();
+            const isOpenText = /open|text|feedback|comment|suggest|essay|part_?3|sec_?3/.test(rawType);
+            return {
+              id: String(q.id),
+              question_type: isOpenText ? "open_text" : "rating",
+              category: String(q.category || q.category_name || q.section_name || q.group_name || "").trim(),
+              question_text: String(q.question_text || q.text || q.label || q.title || "").trim(),
+              is_overall: Boolean(q.is_overall || q.is_overall_question),
+              is_active: q.is_active !== false && q.is_hidden !== true && q.is_deleted !== true,
+              sort_order: Number(q.sort_order ?? q.order_index ?? q.display_order ?? idx + 1)
+            };
+          })
+          .sort((a, b) => a.sort_order - b.sort_order);
         }));
 
         // 3) ดึง responses ทั้งหมดแบบแบ่งหน้า (รองรับ 3,000+ รายการ)
