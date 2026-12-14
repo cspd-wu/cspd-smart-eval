@@ -14,149 +14,12 @@
     GENDERS,
     PARTICIPANT_ROLES,
     RATING_LABELS,
-    DEFAULT_QUESTIONS,
     sb,
     State,
     Utils
   } = global.CSPD;
 
   const { $, escapeHtml, formatThaiDate, formatThaiDateTime, getDefaultPosterSvg } = Utils;
-
-  // =========================================================================
-  // ข้อมูลตัวอย่าง (Demo Preview) ครบทั้ง 3 รูปแบบฟอร์ม
-  // =========================================================================
-  const DEMO_ACTIVITIES = [
-    {
-      id: "demo-1",
-      code: "DEMO-01",
-      title: "โครงการปฐมนิเทศและเสริมสร้างทักษะผู้นำนักศึกษา ประจำปีการศึกษา 2569",
-      organizer: "ฝ่ายพัฒนากิจกรรมสร้างสรรค์ ศูนย์ส่งเสริมและพัฒนานักศึกษา",
-      event_date: "2026-12-18",
-      location: "หอประชุมใหญ่ อาคารไทยบุรี",
-      academic_year: 2569,
-      fiscal_year: 2570,
-      target_count: 500,
-      is_open: true,
-      poster_url: "",
-      collect_student_id: true,
-      collect_faculty: true,
-      collect_year_level: false,
-      collect_gender: false,
-      collect_role: false,
-      questions: DEFAULT_QUESTIONS.map((q, idx) => ({
-        ...q,
-        id: `demo-1-q-${idx + 1}`,
-        sort_order: idx + 1,
-        is_active: true
-      }))
-    },
-    {
-      id: "demo-2",
-      code: "DEMO-02",
-      title: "มหกรรมการแข่งขันกีฬาและสานสัมพันธ์นักศึกษา (แบบแบ่งหมวดหมู่ + ครบ 5 ช่อง)",
-      organizer: "องค์การบริหาร องค์การนักศึกษา มหาวิทยาลัยวลัยลักษณ์",
-      event_date: "2026-12-22",
-      location: "สนามกีฬากลาง มหาวิทยาลัยวลัยลักษณ์",
-      academic_year: 2569,
-      fiscal_year: 2570,
-      target_count: 1500,
-      is_open: true,
-      poster_url: "",
-      collect_student_id: true,
-      collect_faculty: true,
-      collect_year_level: true,
-      collect_gender: true,
-      collect_role: true,
-      questions: [
-        {
-          id: "demo-2-q-1",
-          question_type: "rating",
-          category: "ด้านการบริหารจัดการและสถานที่",
-          question_text: "ความเหมาะสมของวัน เวลา และกำหนดการจัดกิจกรรม",
-          is_overall: false,
-          is_required: true,
-          sort_order: 1,
-          is_active: true
-        },
-        {
-          id: "demo-2-q-2",
-          question_type: "rating",
-          category: "ด้านการบริหารจัดการและสถานที่",
-          question_text: "ความพร้อมของสถานที่ อุปกรณ์ และระบบอำนวยความสะดวก",
-          is_overall: false,
-          is_required: true,
-          sort_order: 2,
-          is_active: true
-        },
-        {
-          id: "demo-2-q-3",
-          question_type: "rating",
-          category: "ด้านประโยชน์และความพึงพอใจโดยรวม",
-          question_text: "กิจกรรมช่วยส่งเสริมความสามัคคีและทักษะการทำงานร่วมกัน",
-          is_overall: false,
-          is_required: true,
-          sort_order: 3,
-          is_active: true
-        },
-        {
-          id: "demo-2-q-4",
-          question_type: "rating",
-          category: "ด้านประโยชน์และความพึงพอใจโดยรวม",
-          question_text: "ความพึงพอใจโดยรวมต่อกิจกรรมนี้",
-          is_overall: true,
-          is_required: true,
-          sort_order: 4,
-          is_active: true
-        },
-        {
-          id: "demo-2-q-5",
-          question_type: "open_text",
-          category: "",
-          question_text: "สิ่งที่ประทับใจมากที่สุดในการเข้าร่วมกิจกรรมครั้งนี้",
-          is_overall: false,
-          is_required: true,
-          min_length: 10,
-          sort_order: 5,
-          is_active: true
-        },
-        {
-          id: "demo-2-q-6",
-          question_type: "open_text",
-          category: "",
-          question_text: "ข้อเสนอแนะเพื่อพัฒนาการจัดกิจกรรมในครั้งต่อไป",
-          is_overall: false,
-          is_required: false,
-          min_length: 0,
-          sort_order: 6,
-          is_active: true
-        }
-      ]
-    },
-    {
-      id: "demo-3",
-      code: "DEMO-03",
-      title: "กิจกรรมเสวนาเปิดโลกอาชีพ (ปิดข้อมูลทั่วไปทุกช่อง — ซ่อนส่วนที่ 1 อัตโนมัติ)",
-      organizer: "ชมรมวิชาการและพัฒนาศักยภาพนักศึกษา",
-      event_date: "2026-12-25",
-      location: "อาคารเรียนรวม 5 ห้อง 5201",
-      academic_year: 2569,
-      fiscal_year: 2570,
-      target_count: 120,
-      is_open: true,
-      poster_url: "",
-      collect_student_id: false,
-      collect_faculty: false,
-      collect_year_level: false,
-      collect_gender: false,
-      collect_role: false,
-      questions: DEFAULT_QUESTIONS.map((q, idx) => ({
-        ...q,
-        id: `demo-3-q-${idx + 1}`,
-        sort_order: idx + 1,
-        is_active: true
-      }))
-    }
-  ];
 
   // =========================================================================
   // Helpers สำหรับอ่านฟิลด์กิจกรรมและตรวจสอบช่วงเวลาเปิด–ปิดรับประเมิน
@@ -254,21 +117,179 @@
   }
 
   function getGeneralFieldFlags(act) {
-    const cfg = (act && (act.general_fields || act.form_config || act.fields_config || act)) || {};
-    const pickBool = (keys, fallback) => {
-      for (const k of keys) {
-        if (typeof cfg[k] === "boolean") return cfg[k];
-        if (act && typeof act[k] === "boolean") return act[k];
+    const defaults = { student_id: true, faculty: true, year_level: false, gender: false, role: false };
+    if (!act || typeof act !== "object") return defaults;
+
+    const matchers = {
+      student_id: {
+        exact: [
+          "collect_student_id",
+          "ask_student_id",
+          "show_student_id",
+          "enable_student_id",
+          "require_student_id",
+          "use_student_id",
+          "include_student_id",
+          "student_id_enabled"
+        ],
+        colRegex: /student_?id|std_?id/i,
+        jsonKeyRegex: /student|std_?id|^sid$/i
+      },
+      faculty: {
+        exact: [
+          "collect_faculty",
+          "ask_faculty",
+          "show_faculty",
+          "enable_faculty",
+          "require_faculty",
+          "use_faculty",
+          "include_faculty",
+          "faculty_enabled"
+        ],
+        colRegex:
+          /^(collect|ask|show|enable|use|include|require|req|need|has|is_).*(faculty|school)|faculty_(enabled|required|visible|active)/i,
+        jsonKeyRegex: /faculty|school/i
+      },
+      year_level: {
+        exact: [
+          "collect_year_level",
+          "ask_year_level",
+          "show_year_level",
+          "enable_year_level",
+          "require_year_level",
+          "use_year_level",
+          "include_year_level",
+          "collect_year",
+          "ask_year",
+          "show_year",
+          "enable_year",
+          "require_year",
+          "year_level_enabled"
+        ],
+        colRegex:
+          /^(collect|ask|show|enable|use|include|require|req|need|has|is_).*(year_?level|year|class_?year|grade)|year_?level_(enabled|required|visible|active)/i,
+        jsonKeyRegex: /year|class_?year|grade|level/i
+      },
+      gender: {
+        exact: [
+          "collect_gender",
+          "ask_gender",
+          "show_gender",
+          "enable_gender",
+          "require_gender",
+          "use_gender",
+          "include_gender",
+          "gender_enabled"
+        ],
+        colRegex:
+          /^(collect|ask|show|enable|use|include|require|req|need|has|is_).*(gender|sex)|gender_(enabled|required|visible|active)/i,
+        jsonKeyRegex: /gender|sex/i
+      },
+      role: {
+        exact: [
+          "collect_role",
+          "collect_status",
+          "collect_participant_role",
+          "collect_participant_status",
+          "collect_respondent_status",
+          "collect_user_status",
+          "ask_role",
+          "ask_status",
+          "show_role",
+          "show_status",
+          "enable_role",
+          "enable_status",
+          "require_role",
+          "require_status",
+          "use_role",
+          "use_status",
+          "include_role",
+          "include_status",
+          "role_enabled",
+          "status_enabled"
+        ],
+        colRegex:
+          /^(collect|ask|show|enable|use|include|require|req|need|has|is_).*(role|participant_status|participant_type|respondent_status|respondent_type|user_status|user_type|status)|(role|participant_status)_(enabled|required|visible|active)/i,
+        jsonKeyRegex: /role|status|participant|respondent/i
       }
-      return fallback;
     };
-    return {
-      student_id: pickBool(["collect_student_id", "ask_student_id", "require_student_id", "student_id"], true),
-      faculty: pickBool(["collect_faculty", "ask_faculty", "faculty"], true),
-      year_level: pickBool(["collect_year_level", "ask_year_level", "year_level"], false),
-      gender: pickBool(["collect_gender", "ask_gender", "gender"], false),
-      role: pickBool(["collect_role", "collect_status", "ask_role", "ask_status", "role", "participant_role"], false)
-    };
+
+    const jsonExact = [
+      "general_fields",
+      "general_info_config",
+      "general_config",
+      "form_config",
+      "fields_config",
+      "field_config",
+      "demographics_config",
+      "demographic_config",
+      "demographic_fields",
+      "demographics",
+      "part1_config",
+      "part1_fields",
+      "respondent_fields",
+      "collect_fields",
+      "enabled_fields",
+      "form_settings"
+    ];
+
+    const keys = Object.keys(act);
+    let jsonCol = jsonExact.find((k) => keys.includes(k)) || null;
+    if (!jsonCol) {
+      jsonCol =
+        keys.find((k) => {
+          if (k === "co_admin_ids" || k === "co_admins" || k === "responses") return false;
+          if (!/(general|form|field|demo|part1|respondent|collect).*(field|config|setting|option|info)/i.test(k)) {
+            return false;
+          }
+          const v = act[k];
+          return v !== null && v !== undefined && (typeof v === "object" || typeof v === "string");
+        }) || null;
+    }
+
+    let jsonVal = jsonCol ? act[jsonCol] : null;
+    if (typeof jsonVal === "string") {
+      try {
+        jsonVal = JSON.parse(jsonVal);
+      } catch (_) {
+        jsonVal = null;
+      }
+    }
+
+    const result = { ...defaults };
+    Object.keys(matchers).forEach((fieldKey) => {
+      const m = matchers[fieldKey];
+      let resolved;
+
+      if (Array.isArray(jsonVal)) {
+        resolved = jsonVal.some((item) => m.jsonKeyRegex.test(String(item || "")));
+      } else if (jsonVal && typeof jsonVal === "object") {
+        const mk = Object.keys(jsonVal).find((k) => m.jsonKeyRegex.test(k));
+        if (mk !== undefined) {
+          const v = jsonVal[mk];
+          if (typeof v === "boolean") resolved = v;
+          else if (v && typeof v === "object") {
+            const flag = v.enabled ?? v.show ?? v.active ?? v.visible ?? v.collect ?? v.required;
+            if (typeof flag === "boolean") resolved = flag;
+          }
+        }
+      }
+
+      if (resolved === undefined) {
+        const boolCol =
+          m.exact.find((k) => keys.includes(k)) ||
+          keys.find((k) => m.colRegex.test(k) && typeof act[k] === "boolean");
+        if (boolCol && typeof act[boolCol] === "boolean") {
+          resolved = act[boolCol];
+        }
+      }
+
+      if (typeof resolved === "boolean") {
+        result[fieldKey] = resolved;
+      }
+    });
+
+    return result;
   }
 
   function normalizeQuestion(q, idx) {
@@ -353,11 +374,6 @@
         refreshBtn.addEventListener("click", () => PublicApp.loadPublicActivities(true));
       }
 
-      const demoBtn = $("btn-toggle-demo");
-      if (demoBtn) {
-        demoBtn.addEventListener("click", () => PublicApp.toggleDemoMode());
-      }
-
       const backBtn = $("btn-back-home");
       if (backBtn) {
         backBtn.addEventListener("click", () => PublicApp.goHome());
@@ -386,17 +402,6 @@
       PublicApp.renderHomeCards();
     },
 
-    toggleDemoMode(forceValue) {
-      State.isDemoMode = typeof forceValue === "boolean" ? forceValue : !State.isDemoMode;
-      const banner = $("public-demo-banner");
-      const btn = $("btn-toggle-demo");
-      if (banner) banner.classList.toggle("hidden", !State.isDemoMode);
-      if (btn) {
-        btn.textContent = State.isDemoMode ? "กลับสู่ข้อมูลจริง" : "ดูตัวอย่างหน้าตาการ์ด (Demo)";
-      }
-      PublicApp.renderHomeCards();
-    },
-
     async loadPublicActivities(showToastOnDone = false) {
       const loadingGrid = $("public-loading-grid");
       const cardsGrid = $("public-activities-grid");
@@ -407,7 +412,7 @@
       if (emptyState) emptyState.classList.add("hidden");
 
       if (!sb) {
-        Utils.setConnectionStatus("error", "ไม่พบตัวเชื่อมต่อ Supabase");
+        Utils.setConnectionStatus("error", "ไม่พบตัวเชื่อมต่อฐานข้อมูล");
         if (loadingGrid) loadingGrid.classList.add("hidden");
         if (emptyState) emptyState.classList.remove("hidden");
         return;
@@ -447,7 +452,7 @@
       const searchInput = $("public-search-input");
       if (!grid) return;
 
-      const sourceList = State.isDemoMode ? DEMO_ACTIVITIES : State.publicActivities;
+      const sourceList = State.publicActivities || [];
       const keyword = (searchInput ? searchInput.value : "").trim().toLowerCase();
 
       const filtered = sourceList.filter((act) => {
@@ -581,17 +586,8 @@
 
       selectedRatings = {};
 
-      const demoItem = DEMO_ACTIVITIES.find((d) => d.id === activityId);
-      if (demoItem) {
-        State.currentActivity = demoItem;
-        State.currentQuestions = demoItem.questions.map(normalizeQuestion).filter((q) => q.is_active);
-        if (loadingEl) loadingEl.classList.add("hidden");
-        PublicApp.renderEvaluationForm();
-        return;
-      }
-
       if (!sb) {
-        PublicApp.showClosedState("ไม่สามารถเชื่อมต่อฐานข้อมูล Supabase ได้ในขณะนี้");
+        PublicApp.showClosedState("ไม่สามารถเชื่อมต่อฐานข้อมูลได้ในขณะนี้");
         return;
       }
 
@@ -649,14 +645,19 @@
       }
 
       if (rpcData) {
-        if (rpcData.activity) {
+        const rpcAct = rpcData.activity || (Array.isArray(rpcData) && rpcData[0] && rpcData[0].activity) || null;
+        const rpcQs = rpcData.activity
+          ? rpcData.questions || []
+          : Array.isArray(rpcData) && rpcData[0]
+          ? rpcData[0].questions || []
+          : [];
+
+        if (rpcAct) {
+          const { data: fullAct } = await sb.from("activities").select("*").eq("id", activityId).maybeSingle();
           return {
-            activity: rpcData.activity,
-            questions: Array.isArray(rpcData.questions) ? rpcData.questions : []
+            activity: fullAct ? { ...rpcAct, ...fullAct } : rpcAct,
+            questions: Array.isArray(rpcQs) ? rpcQs : []
           };
-        }
-        if (Array.isArray(rpcData) && rpcData.length > 0 && rpcData[0].activity) {
-          return { activity: rpcData[0].activity, questions: rpcData[0].questions || [] };
         }
       }
 
@@ -1047,12 +1048,10 @@
       const questions = State.currentQuestions || [];
       if (!act) return;
 
-      if (!String(act.id).startsWith("demo-")) {
-        const availability = getActivityAvailability(act);
-        if (!availability.allowed) {
-          PublicApp.showClosedState(availability.reason);
-          return;
-        }
+      const availability = getActivityAvailability(act);
+      if (!availability.allowed) {
+        PublicApp.showClosedState(availability.reason);
+        return;
       }
 
       const flags = getGeneralFieldFlags(act);
@@ -1162,37 +1161,35 @@
       }
 
       try {
+        if (!sb) throw new Error("ไม่พบการเชื่อมต่อฐานข้อมูล");
+
         let slipCode = Utils.generateDemoSlipCode();
         let submittedAt = new Date().toISOString();
 
-        if (!String(act.id).startsWith("demo-")) {
-          if (!sb) throw new Error("ไม่พบการเชื่อมต่อ Supabase");
+        const rpcResultRaw = await PublicApp.callSubmitRpc({
+          activityId: act.id,
+          studentId,
+          faculty,
+          yearLevel,
+          gender,
+          role,
+          answersPayload,
+          ratingAnswers,
+          openAnswers
+        });
 
-          const rpcResultRaw = await PublicApp.callSubmitRpc({
-            activityId: act.id,
-            studentId,
-            faculty,
-            yearLevel,
-            gender,
-            role,
-            answersPayload,
-            ratingAnswers,
-            openAnswers
-          });
-
-          const rpcResult = Array.isArray(rpcResultRaw) ? rpcResultRaw[0] : rpcResultRaw;
-          if (rpcResult) {
-            if (typeof rpcResult === "string") {
-              slipCode = rpcResult;
-            } else {
-              slipCode =
-                rpcResult.slip_code ||
-                rpcResult.reference_code ||
-                rpcResult.ref_code ||
-                rpcResult.code ||
-                slipCode;
-              submittedAt = rpcResult.submitted_at || rpcResult.created_at || submittedAt;
-            }
+        const rpcResult = Array.isArray(rpcResultRaw) ? rpcResultRaw[0] : rpcResultRaw;
+        if (rpcResult) {
+          if (typeof rpcResult === "string") {
+            slipCode = rpcResult;
+          } else {
+            slipCode =
+              rpcResult.slip_code ||
+              rpcResult.reference_code ||
+              rpcResult.ref_code ||
+              rpcResult.code ||
+              slipCode;
+            submittedAt = rpcResult.submitted_at || rpcResult.created_at || submittedAt;
           }
         }
 
@@ -1205,10 +1202,7 @@
           studentId: flags.student_id ? studentId : null
         };
 
-        if (!String(act.id).startsWith("demo-")) {
-          saveDeviceSlip(act.id, slipData);
-        }
-
+        saveDeviceSlip(act.id, slipData);
         Utils.showToast("ส่งแบบประเมินเรียบร้อยแล้ว ขอบคุณสำหรับความคิดเห็นครับ", "success");
         PublicApp.renderSlip(slipData);
       } catch (err) {
@@ -1322,7 +1316,6 @@
     },
 
     async callSubmitRpc(ctx) {
-      // 1) ตรวจจับพารามิเตอร์จริงจาก OpenAPI ของ Supabase ก่อน (แม่นยำที่สุด)
       const discovered = await PublicApp.discoverSubmitRpcSpec();
       if (discovered && discovered.paramNames && discovered.paramNames.length > 0) {
         const exactArgs = PublicApp.buildArgsForParamNames(discovered.paramNames, ctx);
@@ -1331,7 +1324,6 @@
         if (resExact.error.code !== "PGRST202") throw resExact.error;
       }
 
-      // 2) Fallback: ลองชุดพารามิเตอร์มาตรฐานที่เป็นไปได้ทีละชุด
       const deviceToken = getDeviceToken();
       const demographicsObj = {
         faculty: ctx.faculty,
@@ -1420,7 +1412,7 @@
         if (res.error.code !== "PGRST202") throw res.error;
       }
 
-      throw lastErr || new Error("ไม่พบฟังก์ชัน submit_evaluation ที่ตรงกับพารามิเตอร์ใน Supabase");
+      throw lastErr || new Error("ไม่พบฟังก์ชัน submit_evaluation ที่ตรงกับพารามิเตอร์ในฐานข้อมูล");
     },
 
     // =======================================================================
