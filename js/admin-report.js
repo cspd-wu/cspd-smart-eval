@@ -32,7 +32,7 @@
   let printFeedbackModes = {}; // qId -> 'all' | 'pinned' | 'none'
   let questionsTableName = "activity_questions";
   let responsesTableName = "responses";
-  let answersTableName = "answers";
+  let answersTableName = "response_answers";
 
   const PASTEL_BAR_COLORS = [
     "rgba(139, 92, 246, 0.82)",
@@ -116,13 +116,30 @@
   }
 
   function extractRatingScore(ans) {
-    const raw = ans.rating_value ?? ans.score ?? ans.rating ?? ans.score_value;
+    if (!ans || typeof ans !== "object") return null;
+    const raw =
+      ans.score ??
+      ans.rating_value ??
+      ans.rating ??
+      ans.score_value ??
+      ans.numeric_value ??
+      ans.answer_rating;
+    if (raw === null || raw === undefined || raw === "") return null;
     const n = Number(raw);
     return Number.isFinite(n) && n >= 1 && n <= 5 ? n : null;
   }
 
   function extractOpenText(ans) {
-    const raw = ans.text_value ?? ans.answer_text ?? ans.text_answer ?? ans.open_text ?? "";
+    if (!ans || typeof ans !== "object") return "";
+    const raw =
+      ans.text_value ??
+      ans.answer_text ??
+      ans.text_answer ??
+      ans.open_text ??
+      ans.text ??
+      ans.comment ??
+      ans.value ??
+      "";
     return String(raw || "").trim();
   }
 
@@ -223,7 +240,6 @@
         }
       }
 
-      // Fallback: คิวรีตรงจากตาราง activities
       if (!sb) return [];
       try {
         let rows = [];
@@ -248,13 +264,14 @@
     },
 
     async openTab() {
-      await AdminReport.ensureActivitiesLoaded(false);
+      await AdminReport.ensureActivitiesLoaded(true);
       AdminReport.populateYearFilter();
       AdminReport.populateActivitySelector(false);
 
       const actSel = $("report-select-activity");
       if (State.currentReport && State.currentReport.activity) {
         if (actSel) actSel.value = State.currentReport.activity.id;
+        await AdminReport.loadReport(State.currentReport.activity.id);
       } else if (actSel && actSel.value) {
         await AdminReport.loadReport(actSel.value);
       } else {
@@ -359,7 +376,7 @@
           .single();
         if (actErr) throw actErr;
 
-        // 2) ดึงชุดคำถามทั้งหมด (รองรับทั้ง activity_questions และ questions รวมถึง section_type)
+        // 2) ดึงชุดคำถามทั้งหมด (รองรับ activity_questions / questions และ section_type)
         let qRes = await sb.from(questionsTableName).select("*").eq("activity_id", activityId);
         if (qRes.error) {
           const altTable = questionsTableName === "activity_questions" ? "questions" : "activity_questions";
@@ -444,8 +461,7 @@
           );
           responsesTableName = tbl;
           return rows;
-        } catch (err1) {
-          // Fallback กรณีไม่มีคอลัมน์ created_at
+        } catch (_) {
           try {
             const rows2 = await fetchAllPaginated(() =>
               sb.from(tbl).select("*").eq("activity_id", activityId)
@@ -462,18 +478,10 @@
 
     async fetchAnswersForResponses(activityId, responseIds) {
       const candidateTables = Array.from(
-        new Set([answersTableName, "answers", "response_answers", "evaluation_answers"])
+        new Set([answersTableName, "response_answers", "evaluation_answers", "answers"])
       );
 
       for (const tbl of candidateTables) {
-        // ลองคิวรีตรงด้วย activity_id ก่อน (เร็วที่สุดหากตารางมีคอลัมน์ activity_id)
-        const probeByAct = await sb.from(tbl).select("*").eq("activity_id", activityId).limit(1);
-        if (!probeByAct.error) {
-          answersTableName = tbl;
-          return fetchAllPaginated(() => sb.from(tbl).select("*").eq("activity_id", activityId));
-        }
-
-        // Fallback: แบ่งชุด response_id ทีละ 150 รายการเพื่อป้องกัน URL ยาวเกิน
         const probeByResp = await sb.from(tbl).select("*").in("response_id", responseIds.slice(0, 1)).limit(1);
         if (!probeByResp.error) {
           answersTableName = tbl;
@@ -485,6 +493,12 @@
             collected.push(...rows);
           }
           return collected;
+        }
+
+        const probeByAct = await sb.from(tbl).select("*").eq("activity_id", activityId).limit(1);
+        if (!probeByAct.error) {
+          answersTableName = tbl;
+          return fetchAllPaginated(() => sb.from(tbl).select("*").eq("activity_id", activityId));
         }
       }
 
@@ -499,17 +513,19 @@
       const answersByQuestion = new Map();
       const answersByResponse = new Map();
       answers.forEach((ans) => {
-        const qid = String(ans.question_id);
+        const qid = String(ans.question_id || "").toLowerCase();
         if (!answersByQuestion.has(qid)) answersByQuestion.set(qid, []);
         answersByQuestion.get(qid).push(ans);
 
-        const rid = String(ans.response_id);
+        const rid = String(ans.response_id || "").toLowerCase();
         if (!answersByResponse.has(rid)) answersByResponse.set(rid, new Map());
         answersByResponse.get(rid).set(qid, ans);
       });
 
       const responseTimeMap = new Map();
-      responses.forEach((r) => responseTimeMap.set(String(r.id), r.created_at || r.submitted_at || ""));
+      responses.forEach((r) =>
+        responseTimeMap.set(String(r.id || "").toLowerCase(), r.created_at || r.submitted_at || "")
+      );
 
       // 1) คำนวณรายข้อสเกลคะแนน 1–5
       const ratingQuestions = questions.filter((q) => q.question_type === "rating");
@@ -517,7 +533,7 @@
       const criteriaStats = [];
 
       ratingQuestions.forEach((q) => {
-        const qAnswers = answersByQuestion.get(q.id) || [];
+        const qAnswers = answersByQuestion.get(String(q.id).toLowerCase()) || [];
         const scores = qAnswers.map(extractRatingScore).filter((s) => s !== null);
         if (!q.is_active && scores.length === 0) return;
 
@@ -583,7 +599,7 @@
       const openQuestions = questions.filter((q) => q.question_type === "open_text");
       const openSections = openQuestions
         .map((q) => {
-          const qAnswers = answersByQuestion.get(q.id) || [];
+          const qAnswers = answersByQuestion.get(String(q.id).toLowerCase()) || [];
           const entries = qAnswers
             .map((ans) => {
               const text = extractOpenText(ans);
@@ -594,7 +610,7 @@
                 meaningful: isMeaningfulFeedback(text),
                 is_pinned: Boolean(ans.is_pinned),
                 is_hidden: Boolean(ans.is_hidden),
-                created_at: ans.created_at || responseTimeMap.get(String(ans.response_id)) || ""
+                created_at: ans.created_at || responseTimeMap.get(String(ans.response_id || "").toLowerCase()) || ""
               };
             })
             .filter((e) => e.text.length > 0)
@@ -663,7 +679,6 @@
 
       $("kpi-percent-val").textContent = r.totalRespondents > 0 ? `${formatNum(r.totalPercent)}%` : "-";
 
-      // การ์ด "ความพึงพอใจโดยรวม" — แสดงร้อยละจากการแปลงค่าเฉลี่ยข้อภาพรวม
       $("kpi-overall-val").textContent = r.totalRespondents > 0 ? `${formatNum(r.overallSatPercent)}%` : "-";
       $("kpi-overall-sub").textContent = r.overallSatSub;
 
@@ -1293,7 +1308,7 @@
                 data-print-fb-qid="${escapeHtml(qid)}"
                 class="cspd-input text-xs py-1.5 sm:w-64 shrink-0"
               >
-                <option value="all" ${mode === "all" ? "selected" : ""}>แสดงทั้งหมดที่ผ่านการกรอง (${formatInt(allCount)})</option>
+                <option value="all" ${mode === "all" ? "selected" : ""}>แสดงทั้งหมด (${formatInt(allCount)})</option>
                 <option value="pinned" ${mode === "pinned" ? "selected" : ""}>แสดงเฉพาะที่ปักหมุด (${formatInt(pinCount)})</option>
                 <option value="none" ${mode === "none" ? "selected" : ""}>ไม่แสดงในรายงานนี้</option>
               </select>
@@ -1478,7 +1493,7 @@
         </div>
       `;
 
-      // 3) ส่วนข้อคำถามปลายเปิด
+      // 3) ส่วนข้อคำถามปลายเปิด (ตัดข้อความ "(คัดกรองข้อความว่างแล้ว)" ออก)
       let openSectionsHtml = "";
       r.openSections.forEach((sec) => {
         const mode = printFeedbackModes[sec.question.id] || "all";
@@ -1489,7 +1504,7 @@
             ? sec.entries.filter((e) => e.meaningful && !e.is_hidden && e.is_pinned)
             : sec.entries.filter((e) => e.meaningful && !e.is_hidden);
 
-        const modeDesc = mode === "pinned" ? "เฉพาะข้อความที่ปักหมุด" : "คัดกรองข้อความว่างแล้ว";
+        const modeSuffix = mode === "pinned" ? " (เฉพาะข้อความที่ปักหมุด)" : "";
         const bodyHtml =
           items.length === 0
             ? `<div style="font-size:13px; color:#64748b; margin:4px 0 12px 12px;">- ไม่มีข้อความในหมวดนี้ -</div>`
@@ -1499,7 +1514,7 @@
 
         openSectionsHtml += `
           <div class="a4-section-title">
-            ${sectionNo++}. ${escapeHtml(sec.question.question_text)} (${modeDesc}) – ${formatInt(items.length)} รายการ
+            ${sectionNo++}. ${escapeHtml(sec.question.question_text)}${modeSuffix} – ${formatInt(items.length)} รายการ
           </div>
           ${bodyHtml}
         `;
@@ -1743,7 +1758,7 @@
 
       const rawRows = [rawHeader];
       r.responses.forEach((resp, idx) => {
-        const ansMap = r.answersByResponse.get(String(resp.id)) || new Map();
+        const ansMap = r.answersByResponse.get(String(resp.id || "").toLowerCase()) || new Map();
         const row = [
           idx + 1,
           formatThaiDateTime(resp.created_at || resp.submitted_at),
@@ -1754,7 +1769,7 @@
         ];
 
         orderedQuestions.forEach((q) => {
-          const ans = ansMap.get(String(q.id));
+          const ans = ansMap.get(String(q.id || "").toLowerCase());
           if (!ans) {
             row.push("");
           } else if (q.question_type === "rating") {
