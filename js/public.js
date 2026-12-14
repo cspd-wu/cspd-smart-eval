@@ -424,7 +424,7 @@
           .sort((a, b) => String(getActivityDate(b)).localeCompare(String(getActivityDate(a))));
 
         State.publicActivities = openNow;
-        Utils.setConnectionStatus("connected", "เชื่อมต่อ Supabase แล้ว");
+        Utils.setConnectionStatus("connected", "เชื่อมต่อกับฐานข้อมูลแล้ว");
 
         if (showToastOnDone) {
           Utils.showToast("อัปเดตรายการกิจกรรมเรียบร้อยแล้ว", "success");
