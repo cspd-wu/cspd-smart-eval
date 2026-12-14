@@ -1825,39 +1825,44 @@
         Utils.setLoading(true, "กำลังเตรียมไฟล์รายชื่อผู้ตอบแบบประเมิน...");
 
         let rows = null;
+        let lastErr = null;
         const candidateTables = ["participant_logs", "evaluation_participants", "participants"];
+
         for (const tbl of candidateTables) {
           try {
-            const fetched = await fetchAllPaginated(() =>
+            rows = await fetchAllPaginated(() =>
               sb
                 .from(tbl)
-                .select("student_id, submitted_at, created_at")
+                .select("*")
                 .eq("activity_id", act.id)
                 .order("submitted_at", { ascending: true })
             );
-            rows = fetched;
             break;
-          } catch (_) {
+          } catch (err1) {
+            lastErr = err1;
             try {
-              const fetched2 = await fetchAllPaginated(() =>
-                sb
-                  .from(tbl)
-                  .select("student_id, created_at")
-                  .eq("activity_id", act.id)
-                  .order("created_at", { ascending: true })
+              rows = await fetchAllPaginated(() =>
+                sb.from(tbl).select("*").eq("activity_id", act.id)
               );
-              rows = fetched2;
               break;
-            } catch (__) {
-              // try next table
+            } catch (err2) {
+              lastErr = err2;
             }
           }
         }
 
-        if (!rows || rows.length === 0) {
+        if (rows === null) {
+          throw lastErr || new Error("ไม่สามารถเข้าถึงตาราง participant_logs ได้");
+        }
+
+        if (rows.length === 0) {
           Utils.showToast("กิจกรรมนี้ไม่มีข้อมูลรหัสนักศึกษาที่บันทึกไว้ (หรือปิดช่องรหัสนักศึกษาไว้)", "info", 4500);
           return;
         }
+
+        rows.sort((a, b) =>
+          String(a.submitted_at || a.created_at || "").localeCompare(String(b.submitted_at || b.created_at || ""))
+        );
 
         const aoa = [
           [CONFIG.ORG_NAME],
@@ -1888,7 +1893,7 @@
         Utils.showToast(`ส่งออกรายชื่อผู้ตอบ ${formatInt(rows.length)} รายการเรียบร้อยแล้ว`, "success");
       } catch (err) {
         console.error("Export participants error:", err);
-        Utils.showToast(`ส่งออกรายชื่อผู้ตอบไม่สำเร็จ: ${err.message || err}`, "error");
+        Utils.showToast(`ส่งออกรายชื่อผู้ตอบไม่สำเร็จ: ${err.message || err}`, "error", 5500);
       } finally {
         Utils.setLoading(false);
       }
