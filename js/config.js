@@ -332,7 +332,7 @@
       if (!badge) return;
       if (status === "connected") {
         badge.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200";
-        badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500"></span>${Utils.escapeHtml(customLabel || "เชื่อมต่อ Supabase แล้ว")}`;
+        badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500"></span>${Utils.escapeHtml(customLabel || "เชื่อมต่อกับฐานข้อมูลแล้ว")}`;
       } else if (status === "error") {
         badge.className = "inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium bg-rose-50 text-rose-700 border border-rose-200";
         badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-rose-500"></span>${Utils.escapeHtml(customLabel || "เชื่อมต่อไม่สำเร็จ")}`;
