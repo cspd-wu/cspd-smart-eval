@@ -142,11 +142,24 @@
       "";
     return String(raw || "").trim();
   }
-
-  function getResponseRole(resp) {
-    return String(
-      resp.role ?? resp.status ?? resp.participant_role ?? resp.participant_status ?? resp.respondent_status ?? ""
-    ).trim();
+function getResponseDemoValue(resp, key) {
+    const demo =
+      resp && typeof resp.demographics === "object" && resp.demographics !== null ? resp.demographics : {};
+    if (key === "role") {
+      return String(
+        demo.role ??
+          demo.participant_role ??
+          demo.status ??
+          demo.participant_status ??
+          resp.role ??
+          resp.status ??
+          resp.participant_role ??
+          resp.participant_status ??
+          resp.respondent_status ??
+          ""
+      ).trim();
+    }
+    return String(demo[key] ?? resp[key] ?? "").trim();
   }
 
   // =========================================================================
