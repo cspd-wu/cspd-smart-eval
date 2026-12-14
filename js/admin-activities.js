@@ -2739,14 +2739,22 @@
       }
 
       try {
-        const { data, error } = await sb
+        if (!State.staffList.length) {
+          await AdminActivities.loadStaffAccounts(false);
+        }
+
+        let res = await sb
           .from("audit_logs")
           .select("*")
           .order("created_at", { ascending: false })
           .limit(120);
 
-        if (error) throw error;
-        auditLogsCache = data || [];
+        if (res.error) {
+          res = await sb.from("audit_logs").select("*").limit(120);
+        }
+        if (res.error) throw res.error;
+
+        auditLogsCache = res.data || [];
         AdminActivities.renderAuditLogs();
         if (showToastOnDone) Utils.showToast("รีเฟรชประวัติ Audit Log แล้ว", "success");
       } catch (err) {
@@ -2762,12 +2770,103 @@
       if (!tbody) return;
       const kw = ($("audit-filter-search") ? $("audit-filter-search").value : "").trim().toLowerCase();
 
-      const filtered = auditLogsCache.filter((row) => {
+      const staffById = new Map();
+      (State.staffList || []).forEach((s) => staffById.set(String(s.id), s));
+      if (State.user && State.profile) {
+        staffById.set(String(State.user.id), State.profile);
+      }
+
+      const resolveActor = (row) => {
+        const directEmail = row.actor_email || row.user_email || row.email;
+        const directName = row.actor_name || row.user_name || row.performed_by_name;
+        if (directName && directEmail && directName !== directEmail) return `${directName} (${directEmail})`;
+        if (directEmail) return String(directEmail);
+        if (directName) return String(directName);
+
+        const uid =
+          row.user_id ||
+          row.actor_id ||
+          row.admin_id ||
+          row.performed_by ||
+          row.created_by ||
+          row.staff_id ||
+          row.profile_id;
+
+        if (uid) {
+          const staff = staffById.get(String(uid));
+          if (staff) {
+            return staff.full_name && staff.email
+              ? `${staff.full_name} (${staff.email})`
+              : staff.full_name || staff.email || String(uid);
+          }
+          return `${String(uid).slice(0, 8)}…`;
+        }
+
+        const rawDetail = row.details || row.detail || row.metadata || row.meta || row.payload || row.data;
+        if (rawDetail && typeof rawDetail === "object" && rawDetail.actor_email) {
+          return String(rawDetail.actor_email);
+        }
+        return "-";
+      };
+
+      const resolveDetails = (row) => {
+        const raw =
+          row.details ??
+          row.detail ??
+          row.metadata ??
+          row.meta ??
+          row.payload ??
+          row.changes ??
+          row.new_data ??
+          row.data ??
+          row.description ??
+          row.note ??
+          row.message;
+
+        const parts = [];
+        const tType = row.target_type || row.entity_type || row.resource_type || row.table_name;
+        const tName = row.target_name || row.entity_name;
+        const tId = row.target_id || row.entity_id || row.activity_id;
+
+        if (tName) parts.push(String(tName));
+        else if (tType && tId) parts.push(`${tType}: ${String(tId).slice(0, 8)}…`);
+        else if (tType) parts.push(String(tType));
+
+        let parsed = raw;
+        if (typeof raw === "string") {
+          const trimmed = raw.trim();
+          if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+            try {
+              parsed = JSON.parse(trimmed);
+            } catch (_) {
+              parsed = raw;
+            }
+          }
+        }
+
+        if (parsed && typeof parsed === "object") {
+          const entries = Object.entries(parsed)
+            .filter(([k, v]) => k !== "actor_email" && v !== null && v !== undefined && v !== "")
+            .map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`);
+          if (entries.length) parts.push(entries.join(" | "));
+        } else if (parsed !== null && parsed !== undefined && String(parsed).trim() !== "") {
+          parts.push(String(parsed).trim());
+        }
+
+        return parts.length ? parts.join(" • ") : "-";
+      };
+
+      const enriched = auditLogsCache.map((row) => ({
+        row,
+        actor: resolveActor(row),
+        action: String(row.action || row.event_type || row.event || "-"),
+        detailText: resolveDetails(row),
+        createdAt: row.created_at || row.timestamp || row.logged_at || ""
+      }));
+
+      const filtered = enriched.filter((item) => {
         if (!kw) return true;
-        const text = [row.actor_email, row.action, row.target_type, JSON.stringify(row.details || {})]
-          .join(" ")
-          .toLowerCase();
-        return text.includes(kw);
+        return [item.actor, item.action, item.detailText].join(" ").toLowerCase().includes(kw);
       });
 
       if (!filtered.length) {
@@ -2776,29 +2875,22 @@
       }
 
       tbody.innerHTML = filtered
-        .map((row) => {
-          const detailText =
-            row.details && typeof row.details === "object"
-              ? Object.entries(row.details)
-                  .map(([k, v]) => `${k}: ${v}`)
-                  .join(" | ")
-              : String(row.details || "-");
-
-          return `
+        .map(
+          (item) => `
             <tr class="border-b border-violet-50 hover:bg-violet-50/30 text-xs sm:text-sm">
-              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">${escapeHtml(formatThaiDateTime(row.created_at))}</td>
-              <td class="py-2.5 px-4 font-medium text-slate-700">${escapeHtml(row.actor_email || "-")}</td>
+              <td class="py-2.5 px-4 text-slate-500 whitespace-nowrap">${escapeHtml(formatThaiDateTime(item.createdAt))}</td>
+              <td class="py-2.5 px-4 font-medium text-slate-700">${escapeHtml(item.actor)}</td>
               <td class="py-2.5 px-4">
                 <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-violet-50 text-violet-700 border border-violet-200">
-                  ${escapeHtml(row.action || "-")}
+                  ${escapeHtml(item.action)}
                 </span>
               </td>
-              <td class="py-2.5 px-4 text-slate-600 max-w-md truncate" title="${escapeHtml(detailText)}">
-                ${escapeHtml(detailText || "-")}
+              <td class="py-2.5 px-4 text-slate-600 max-w-md truncate" title="${escapeHtml(item.detailText)}">
+                ${escapeHtml(item.detailText)}
               </td>
             </tr>
-          `;
-        })
+          `
+        )
         .join("");
     }
   };
