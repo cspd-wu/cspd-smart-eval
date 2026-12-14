@@ -593,7 +593,7 @@ function getResponseDemoValue(resp, key) {
       DEMO_DIMENSIONS.forEach((dim) => {
         const countMap = new Map();
         responses.forEach((r) => {
-          const val = dim.key === "role" ? getResponseRole(r) : String(r[dim.key] || "").trim();
+         const val = getResponseDemoValue(r, dim.key);
           if (!val) return;
           countMap.set(val, (countMap.get(val) || 0) + 1);
         });
@@ -1775,10 +1775,10 @@ function getResponseDemoValue(resp, key) {
         const row = [
           idx + 1,
           formatThaiDateTime(resp.created_at || resp.submitted_at),
-          resp.faculty || "-",
-          resp.year_level || "-",
-          resp.gender || "-",
-          getResponseRole(resp) || "-"
+          getResponseDemoValue(resp, "faculty") || "-",
+          getResponseDemoValue(resp, "year_level") || "-",
+          getResponseDemoValue(resp, "gender") || "-",
+          getResponseDemoValue(resp, "role") || "-"
         ];
 
         orderedQuestions.forEach((q) => {
