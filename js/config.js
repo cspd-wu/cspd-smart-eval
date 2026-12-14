@@ -411,18 +411,114 @@
       }
     },
 
-    // บันทึก Audit Log สำหรับการทำงานของเจ้าหน้าที่
+   // บันทึก Audit Log โดยตรวจจับคอลัมน์จริงของตาราง audit_logs อัตโนมัติ
     async logAudit(action, targetType, targetId = null, details = {}) {
       if (!supabaseClient || !State.user) return;
       try {
-        await supabaseClient.from("audit_logs").insert({
-          actor_id: State.user.id,
-          actor_email: State.user.email || (State.profile && State.profile.email) || "",
-          action,
-          target_type: targetType,
-          target_id: targetId ? String(targetId) : null,
-          details
-        });
+        if (!Utils._auditSchema) {
+          let cols = null;
+          let sampleRow = null;
+          const { data: sample } = await supabaseClient.from("audit_logs").select("*").limit(1);
+          if (Array.isArray(sample) && sample.length > 0) {
+            sampleRow = sample[0];
+            cols = new Set(Object.keys(sampleRow));
+          } else {
+            try {
+              const res = await fetch(`${CONFIG.SUPABASE_URL}/rest/v1/`, {
+                headers: {
+                  apikey: CONFIG.SUPABASE_PUBLISHABLE_KEY,
+                  Authorization: `Bearer ${CONFIG.SUPABASE_PUBLISHABLE_KEY}`,
+                  Accept: "application/openapi+json"
+                }
+              });
+              if (res.ok) {
+                const spec = await res.json();
+                const def = spec && spec.definitions && spec.definitions.audit_logs;
+                if (def && def.properties) cols = new Set(Object.keys(def.properties));
+              }
+            } catch (_) {
+              // ignore openapi fallback errors
+            }
+          }
+          Utils._auditSchema = { cols, sampleRow };
+        }
+
+        const { cols, sampleRow } = Utils._auditSchema;
+        const pickCol = (candidates, fallback) => {
+          if (!cols) return fallback;
+          return candidates.find((c) => cols.has(c)) || null;
+        };
+
+        const actionText = String(action || "UNKNOWN").toUpperCase();
+        const actorEmail = State.user.email || (State.profile && State.profile.email) || "";
+        const actorName = (State.profile && State.profile.full_name) || actorEmail;
+        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const rawTargetId = targetId !== null && targetId !== undefined ? String(targetId) : null;
+
+        const payload = {};
+        const actorIdCol = pickCol(["user_id", "actor_id", "admin_id", "performed_by", "created_by", "staff_id", "profile_id"], "user_id");
+        const actorEmailCol = pickCol(["actor_email", "user_email", "email"], null);
+        const actorNameCol = pickCol(["actor_name", "user_name", "performed_by_name"], null);
+        const actionCol = pickCol(["action", "event_type", "event"], "action");
+        const targetTypeCol = pickCol(["target_type", "entity_type", "resource_type", "table_name", "target_table"], "target_type");
+        const targetIdCol = pickCol(["target_id", "entity_id", "resource_id", "record_id"], "target_id");
+        const detailCol = pickCol(["details", "detail", "metadata", "meta", "payload", "data", "new_data", "changes", "description", "note"], "details");
+
+        if (actorIdCol) payload[actorIdCol] = State.user.id;
+        if (actorEmailCol) payload[actorEmailCol] = actorEmail;
+        if (actorNameCol) payload[actorNameCol] = actorName;
+        if (actionCol) payload[actionCol] = actionText;
+        if (targetTypeCol && targetType) payload[targetTypeCol] = String(targetType);
+        if (targetIdCol && rawTargetId) payload[targetIdCol] = rawTargetId;
+        if (cols && cols.has("activity_id") && targetType === "activity" && rawTargetId && uuidRegex.test(rawTargetId)) {
+          payload.activity_id = rawTargetId;
+        }
+
+        const mergedDetails =
+          details && typeof details === "object" && !Array.isArray(details)
+            ? { ...details }
+            : details
+            ? { info: details }
+            : {};
+        if (!actorEmailCol && actorEmail && !mergedDetails.actor_email) {
+          mergedDetails.actor_email = actorEmail;
+        }
+        if (cols && cols.has("target_name") && mergedDetails.title) {
+          payload.target_name = String(mergedDetails.title);
+        }
+
+        if (detailCol) {
+          const expectsString =
+            (sampleRow && typeof sampleRow[detailCol] === "string") ||
+            detailCol === "description" ||
+            detailCol === "note";
+          payload[detailCol] = expectsString ? JSON.stringify(mergedDetails) : mergedDetails;
+        }
+
+        let currentPayload = { ...payload };
+        for (let attempt = 0; attempt < 6; attempt++) {
+          const { error } = await supabaseClient.from("audit_logs").insert(currentPayload);
+          if (!error) return;
+
+          const msg = String(error.message || "");
+          const colMatch = msg.match(/Could not find the '([^']+)' column/i);
+          if (colMatch && colMatch[1] in currentPayload) {
+            delete currentPayload[colMatch[1]];
+            continue;
+          }
+          if (
+            (error.code === "22P02" || msg.toLowerCase().includes("invalid input syntax for type uuid")) &&
+            targetIdCol &&
+            targetIdCol in currentPayload &&
+            !uuidRegex.test(String(currentPayload[targetIdCol]))
+          ) {
+            delete currentPayload[targetIdCol];
+            continue;
+          }
+
+          console.warn("Audit log insert failed:", error.message || error);
+          return;
+        }
       } catch (err) {
         console.warn("Audit log skipped:", err && err.message ? err.message : err);
       }
