@@ -132,9 +132,9 @@
   function extractOpenText(ans) {
     if (!ans || typeof ans !== "object") return "";
     const raw =
+      ans.text_answer ??
       ans.text_value ??
       ans.answer_text ??
-      ans.text_answer ??
       ans.open_text ??
       ans.text ??
       ans.comment ??
@@ -142,15 +142,26 @@
       "";
     return String(raw || "").trim();
   }
-function getResponseDemoValue(resp, key) {
-    const demo =
-      resp && typeof resp.demographics === "object" && resp.demographics !== null ? resp.demographics : {};
+
+  function getResponseDemoValue(resp, key) {
+    if (!resp || typeof resp !== "object") return "";
+    let demo = resp.demographics;
+    if (typeof demo === "string") {
+      try {
+        demo = JSON.parse(demo);
+      } catch (_) {
+        demo = {};
+      }
+    }
+    if (!demo || typeof demo !== "object") demo = {};
+
     if (key === "role") {
       return String(
         demo.role ??
           demo.participant_role ??
           demo.status ??
           demo.participant_status ??
+          demo.respondent_status ??
           resp.role ??
           resp.status ??
           resp.participant_role ??
@@ -198,7 +209,6 @@ function getResponseDemoValue(resp, key) {
         });
       }
 
-      // ปุ่มพิมพ์ A4 และ Dual Export
       const printOpenBtn = $("btn-open-print-a4");
       if (printOpenBtn) {
         printOpenBtn.addEventListener("click", () => AdminReport.openPrintModal());
@@ -214,7 +224,6 @@ function getResponseDemoValue(resp, key) {
         exportPartBtn.addEventListener("click", () => AdminReport.exportParticipantsExcel());
       }
 
-      // Modal พิมพ์ A4 (เฉพาะปุ่มสั่งพิมพ์ / บันทึกเป็น PDF)
       const closePrintBtn = $("btn-close-print-a4");
       if (closePrintBtn) {
         closePrintBtn.addEventListener("click", () => AdminReport.closePrintModal());
@@ -381,7 +390,6 @@ function getResponseDemoValue(resp, key) {
       if (loadEl) loadEl.classList.remove("hidden");
 
       try {
-        // 1) ดึงข้อมูลกิจกรรม
         const { data: activity, error: actErr } = await sb
           .from("activities")
           .select("*")
@@ -389,7 +397,6 @@ function getResponseDemoValue(resp, key) {
           .single();
         if (actErr) throw actErr;
 
-        // 2) ดึงชุดคำถามทั้งหมด (รองรับ activity_questions / questions และ section_type)
         let qRes = await sb.from(questionsTableName).select("*").eq("activity_id", activityId);
         if (qRes.error) {
           const altTable = questionsTableName === "activity_questions" ? "questions" : "activity_questions";
@@ -417,17 +424,14 @@ function getResponseDemoValue(resp, key) {
           })
           .sort((a, b) => a.sort_order - b.sort_order);
 
-        // 3) ดึง responses ทั้งหมดแบบแบ่งหน้า (รองรับ 3,000+ รายการ)
         const responses = await AdminReport.fetchResponsesForActivity(activityId);
 
-        // 4) ดึง answers ทั้งหมดแบบแบ่งหน้า
         let answers = [];
         if (responses.length > 0) {
           const respIds = responses.map((r) => r.id);
           answers = await AdminReport.fetchAnswersForResponses(activityId, respIds);
         }
 
-        // 5) ประมวลผลสถิติครบชุด
         const reportData = AdminReport.computeReportMetrics(activity, questions, responses, answers);
         State.currentReport = reportData;
 
@@ -470,7 +474,7 @@ function getResponseDemoValue(resp, key) {
       for (const tbl of candidates) {
         try {
           const rows = await fetchAllPaginated(() =>
-            sb.from(tbl).select("*").eq("activity_id", activityId).order("created_at", { ascending: true })
+            sb.from(tbl).select("*").eq("activity_id", activityId).order("submitted_at", { ascending: true })
           );
           responsesTableName = tbl;
           return rows;
@@ -495,6 +499,12 @@ function getResponseDemoValue(resp, key) {
       );
 
       for (const tbl of candidateTables) {
+        const probeByAct = await sb.from(tbl).select("*").eq("activity_id", activityId).limit(1);
+        if (!probeByAct.error) {
+          answersTableName = tbl;
+          return fetchAllPaginated(() => sb.from(tbl).select("*").eq("activity_id", activityId));
+        }
+
         const probeByResp = await sb.from(tbl).select("*").in("response_id", responseIds.slice(0, 1)).limit(1);
         if (!probeByResp.error) {
           answersTableName = tbl;
@@ -506,12 +516,6 @@ function getResponseDemoValue(resp, key) {
             collected.push(...rows);
           }
           return collected;
-        }
-
-        const probeByAct = await sb.from(tbl).select("*").eq("activity_id", activityId).limit(1);
-        if (!probeByAct.error) {
-          answersTableName = tbl;
-          return fetchAllPaginated(() => sb.from(tbl).select("*").eq("activity_id", activityId));
         }
       }
 
@@ -537,7 +541,7 @@ function getResponseDemoValue(resp, key) {
 
       const responseTimeMap = new Map();
       responses.forEach((r) =>
-        responseTimeMap.set(String(r.id || "").toLowerCase(), r.created_at || r.submitted_at || "")
+        responseTimeMap.set(String(r.id || "").toLowerCase(), r.submitted_at || r.created_at || "")
       );
 
       // 1) คำนวณรายข้อสเกลคะแนน 1–5
@@ -588,12 +592,12 @@ function getResponseDemoValue(resp, key) {
         ? `แปลงจากค่าเฉลี่ยรวมทุกประเด็น (${formatNum(overallSatMean)}/5)`
         : "ยังไม่มีข้อมูลผู้ตอบ";
 
-      // 3) สรุปข้อมูลทั่วไป (Demographics)
+      // 3) สรุปข้อมูลทั่วไป (อ่านจาก responses.demographics และคอลัมน์สำรอง)
       const demographics = {};
       DEMO_DIMENSIONS.forEach((dim) => {
         const countMap = new Map();
         responses.forEach((r) => {
-         const val = getResponseDemoValue(r, dim.key);
+          const val = getResponseDemoValue(r, dim.key);
           if (!val) return;
           countMap.set(val, (countMap.get(val) || 0) + 1);
         });
@@ -680,7 +684,6 @@ function getResponseDemoValue(resp, key) {
         yearsEl.textContent = `ปีการศึกษา ${getActAcademicYear(act) || "-"} | ปีงบประมาณ ${getActFiscalYear(act) || "-"}`;
       }
 
-      // 5 การ์ด KPI
       $("kpi-resp-count").textContent = `${formatInt(r.totalRespondents)} คน`;
       $("kpi-resp-sub").textContent =
         r.targetCount > 0
@@ -1774,7 +1777,7 @@ function getResponseDemoValue(resp, key) {
         const ansMap = r.answersByResponse.get(String(resp.id || "").toLowerCase()) || new Map();
         const row = [
           idx + 1,
-          formatThaiDateTime(resp.created_at || resp.submitted_at),
+          formatThaiDateTime(resp.submitted_at || resp.created_at),
           getResponseDemoValue(resp, "faculty") || "-",
           getResponseDemoValue(resp, "year_level") || "-",
           getResponseDemoValue(resp, "gender") || "-",
