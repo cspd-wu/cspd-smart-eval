@@ -1177,21 +1177,23 @@
           ratingAnswers,
           openAnswers
         });
-
-        const rpcResult = Array.isArray(rpcResultRaw) ? rpcResultRaw[0] : rpcResultRaw;
+         const rpcResult = Array.isArray(rpcResultRaw) ? rpcResultRaw[0] : rpcResultRaw;
         if (rpcResult) {
           if (typeof rpcResult === "string") {
             slipCode = rpcResult;
           } else {
+            const slipObj = rpcResult.slip && typeof rpcResult.slip === "object" ? rpcResult.slip : rpcResult;
             slipCode =
-              rpcResult.slip_code ||
-              rpcResult.reference_code ||
-              rpcResult.ref_code ||
-              rpcResult.code ||
+              slipObj.slip_ref ||
+              slipObj.slip_code ||
+              slipObj.reference_code ||
+              slipObj.ref_code ||
+              slipObj.code ||
               slipCode;
-            submittedAt = rpcResult.submitted_at || rpcResult.created_at || submittedAt;
+            submittedAt = slipObj.submitted_at || slipObj.created_at || submittedAt;
           }
         }
+        
 
         const slipData = {
           activityId: act.id,
