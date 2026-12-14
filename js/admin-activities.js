@@ -1161,7 +1161,7 @@ function getActTargetCount(act) {
           const location = getActLocation(act);
           const dateText = formatThaiDate(getActDate(act));
           const respCount = extractResponseCount(act);
-          const target = Number(act.target_count || 0);
+          const target = getActTargetCount(act) || 0;
           const rateText = target > 0 ? ` (${((respCount / target) * 100).toFixed(1)}%)` : "";
           const manageable = canManageActivity(act);
           const fallbackSvg = getDefaultPosterSvg(act.title, organizer);
@@ -1412,7 +1412,7 @@ function getActTargetCount(act) {
               location: getActLocation(act),
               academicYear: act.academic_year || deriveThaiYears().academicYear,
               fiscalYear: act.fiscal_year || deriveThaiYears().fiscalYear,
-              targetCount: Number(act.target_count || 0),
+              targetCount: getActTargetCount(act),
               isOpen: false,
               openAt: null,
               closeAt: null,
@@ -1530,7 +1530,8 @@ function getActTargetCount(act) {
       $("edit-location").value = act ? getActLocation(act) : "";
       $("edit-academic-year").value = act && act.academic_year ? act.academic_year : academicYear;
       $("edit-fiscal-year").value = act && act.fiscal_year ? act.fiscal_year : fiscalYear;
-      $("edit-target-count").value = act ? Number(act.target_count || 0) : 100;
+      const existingTarget = act ? getActTargetCount(act) : 100;
+      $("edit-target-count").value = existingTarget !== null ? existingTarget : "";
       $("edit-is-open").checked = act ? isActOpen(act) : true;
 
       if ($("edit-open-at")) $("edit-open-at").value = act ? toLocalDatetimeInputValue(getActOpenAt(act)) : "";
@@ -1970,7 +1971,17 @@ function getActTargetCount(act) {
       const location = $("edit-location").value.trim();
       const academicYear = Number($("edit-academic-year").value || deriveThaiYears(eventDate).academicYear);
       const fiscalYear = Number($("edit-fiscal-year").value || deriveThaiYears(eventDate).fiscalYear);
-      const targetCount = Math.max(0, Number($("edit-target-count").value || 0));
+      const rawTarget = $("edit-target-count").value.trim();
+      let targetCount = null;
+      if (rawTarget !== "") {
+      const parsedTarget = Number(rawTarget);
+      if (!Number.isFinite(parsedTarget) || parsedTarget < 1) {
+      Utils.showToast("จำนวนกลุ่มเป้าหมายต้องเป็นตัวเลขตั้งแต่ 1 คนขึ้นไป (หรือเว้นว่างหากไม่กำหนด)", "warning", 4500);
+      $("edit-target-count").focus();
+      return;
+  }
+  targetCount = Math.floor(parsedTarget);
+}
       const isOpen = $("edit-is-open").checked;
 
       const openAtRaw = $("edit-open-at") ? $("edit-open-at").value : "";
