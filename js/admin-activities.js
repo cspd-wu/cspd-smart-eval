@@ -1878,7 +1878,11 @@
           `;
         }
       }
-      if (infoEl) infoEl.textContent = infoText || "รองรับ JPG, PNG, WebP (ระบบบีบอัดให้อัตโนมัติ < 150 KB)";
+      if (infoEl) {
+        infoEl.innerHTML = infoText
+          ? escapeHtml(infoText)
+          : 'แนะนำขนาด <strong>1280 × 720 px</strong> (สัดส่วน 16:9 แนวนอน) รองรับ JPG, PNG, WebP ระบบจะบีบอัดให้ &lt; 150 KB อัตโนมัติ';
+      }
       if (removeBtn) removeBtn.classList.toggle("hidden", !url);
     },
 
