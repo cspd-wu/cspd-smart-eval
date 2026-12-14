@@ -23,7 +23,9 @@
   let isInitialized = false;
   let monthlyChartInstance = null;
   let organizerChartInstance = null;
-  let answersTableName = "answers";
+  let cachedAnnualRpcSpec = undefined;
+  let resolvedResponsesTable = null;
+  let resolvedAnswersInfo = null;
 
   const PASTEL_COLORS = [
     "rgba(139, 92, 246, 0.85)",
@@ -40,15 +42,15 @@
   // Helpers
   // =========================================================================
   function getActCode(act) {
-    return (act && (act.activity_code || act.code)) || "-";
+    return (act && (act.code || act.activity_code)) || "-";
   }
 
   function getActOrganizer(act) {
-    return (act && (act.organizer || act.organizer_unit || act.organization)) || "ไม่ระบุหน่วยงาน";
+    return (act && (act.organizer || act.organizer_unit || act.organization || act.department)) || "ไม่ระบุหน่วยงาน";
   }
 
   function getActDate(act) {
-    return (act && (act.event_date || act.activity_date)) || "";
+    return (act && (act.event_date || act.activity_date || act.date)) || "";
   }
 
   function isActOpen(act) {
@@ -56,6 +58,16 @@
     if (typeof act.is_open === "boolean") return act.is_open;
     if (typeof act.status === "string") return act.status.toLowerCase() === "open";
     return true;
+  }
+
+  function getActYearByType(act, yearType) {
+    if (!act) return null;
+    const raw = yearType === "fiscal" ? act.fiscal_year : act.academic_year;
+    if (raw && Number.isFinite(Number(raw))) return Number(raw);
+    const d = getActDate(act);
+    if (!d) return null;
+    const derived = deriveThaiYears(d);
+    return yearType === "fiscal" ? derived.fiscalYear : derived.academicYear;
   }
 
   function getPeriodLabel(yearType, year) {
@@ -78,17 +90,90 @@
   }
 
   function extractScore(ans) {
-    const raw = ans.rating_value ?? ans.score ?? ans.rating;
+    if (!ans || typeof ans !== "object") return null;
+    const raw =
+      ans.rating_value ??
+      ans.score ??
+      ans.rating ??
+      ans.score_value ??
+      ans.numeric_value ??
+      ans.answer_rating;
+    if (raw === null || raw === undefined || raw === "") return null;
     const n = Number(raw);
     return Number.isFinite(n) && n >= 1 && n <= 5 ? n : null;
   }
 
-  // เรียงลำดับเดือนตามปีการศึกษา (มิ.ย.–พ.ค.) หรือปีงบประมาณ (ต.ค.–ก.ย.)
   function getOrderedMonths(yearType) {
     if (yearType === "fiscal") {
       return [10, 11, 12, 1, 2, 3, 4, 5, 6, 7, 8, 9];
     }
     return [6, 7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5];
+  }
+
+  async function discoverAnnualRpcSpec() {
+    if (cachedAnnualRpcSpec !== undefined) return cachedAnnualRpcSpec;
+    try {
+      const res = await fetch(`${CONFIG.SUPABASE_URL}/rest/v1/`, {
+        method: "GET",
+        headers: {
+          apikey: CONFIG.SUPABASE_PUBLISHABLE_KEY,
+          Authorization: `Bearer ${CONFIG.SUPABASE_PUBLISHABLE_KEY}`,
+          Accept: "application/openapi+json"
+        }
+      });
+      if (!res.ok) {
+        cachedAnnualRpcSpec = null;
+        return null;
+      }
+      const spec = await res.json();
+      const paths = (spec && spec.paths) || {};
+      const rpcPath = paths["/rpc/get_annual_overview"] ? "/rpc/get_annual_overview" : null;
+      if (!rpcPath || !paths[rpcPath] || !paths[rpcPath].post) {
+        cachedAnnualRpcSpec = null;
+        return null;
+      }
+      const bodyParam = (paths[rpcPath].post.parameters || []).find((p) => p.in === "body" && p.schema);
+      const props = (bodyParam && bodyParam.schema && bodyParam.schema.properties) || {};
+      cachedAnnualRpcSpec = {
+        rpcName: "get_annual_overview",
+        paramNames: Object.keys(props)
+      };
+      return cachedAnnualRpcSpec;
+    } catch (_) {
+      cachedAnnualRpcSpec = null;
+      return null;
+    }
+  }
+
+  async function resolveResponsesTable() {
+    if (resolvedResponsesTable) return resolvedResponsesTable;
+    const candidates = ["responses", "evaluation_responses"];
+    for (const tbl of candidates) {
+      const probe = await sb.from(tbl).select("id, activity_id").limit(1);
+      if (!probe.error) {
+        resolvedResponsesTable = tbl;
+        return tbl;
+      }
+    }
+    throw new Error("ไม่พบตารางเก็บข้อมูลผู้ตอบแบบประเมิน (responses)");
+  }
+
+  async function resolveAnswersTable() {
+    if (resolvedAnswersInfo) return resolvedAnswersInfo;
+    // ตรวจตาราง response_answers เป็นลำดับแรกตามโครงสร้าง Supabase
+    const candidates = ["response_answers", "evaluation_answers", "answers"];
+    for (const tbl of candidates) {
+      const probe = await sb.from(tbl).select("*").limit(1);
+      if (!probe.error) {
+        const sample = Array.isArray(probe.data) && probe.data.length > 0 ? probe.data[0] : null;
+        resolvedAnswersInfo = {
+          table: tbl,
+          hasActivityId: Boolean(sample && Object.prototype.hasOwnProperty.call(sample, "activity_id"))
+        };
+        return resolvedAnswersInfo;
+      }
+    }
+    throw new Error("ไม่พบตารางเก็บคำตอบแบบประเมิน (response_answers)");
   }
 
   // =========================================================================
@@ -147,7 +232,6 @@
       if (!yearSel) return;
 
       const yearType = typeSel ? typeSel.value : "academic";
-      const field = yearType === "fiscal" ? "fiscal_year" : "academic_year";
       const prevVal = yearSel.value;
 
       const defaults = deriveThaiYears();
@@ -155,7 +239,7 @@
 
       const yearSet = new Set();
       (State.adminActivities || []).forEach((a) => {
-        const y = Number(a[field]);
+        const y = getActYearByType(a, yearType);
         if (Number.isFinite(y) && y > 2400) yearSet.add(y);
       });
       if (!yearSet.size) yearSet.add(defaultYear);
@@ -188,7 +272,7 @@
     },
 
     // =======================================================================
-    // โหลดข้อมูลภาพรวมรายปี (RPC get_annual_overview พร้อม Fallback อัตโนมัติ)
+    // โหลดข้อมูลภาพรวมรายปี (ตรวจ RPC อัตโนมัติ พร้อม Fallback ผ่านตารางจริง)
     // =======================================================================
     async loadAnnualOverview(showToastOnDone = false) {
       if (!sb) return;
@@ -235,38 +319,37 @@
     },
 
     async tryFetchFromRpc(yearType, year) {
-      const argCandidates = [
-        { p_year_type: yearType, p_year: year },
-        { year_type: yearType, target_year: year },
-        { p_mode: yearType, p_year: year }
-      ];
+      const rpcSpec = await discoverAnnualRpcSpec();
+      if (!rpcSpec || !rpcSpec.paramNames) return null;
 
-      for (const args of argCandidates) {
-        const res = await sb.rpc("get_annual_overview", args);
-        if (!res.error && res.data) {
-          const normalized = AdminAnnual.normalizeRpcPayload(res.data, yearType, year);
-          if (normalized) return normalized;
+      const args = {};
+      rpcSpec.paramNames.forEach((rawName) => {
+        const key = String(rawName).toLowerCase();
+        if (/type|mode|kind|basis/.test(key)) {
+          args[rawName] = yearType;
+        } else if (/academic/.test(key)) {
+          args[rawName] = yearType === "academic" ? year : null;
+        } else if (/fiscal/.test(key)) {
+          args[rawName] = yearType === "fiscal" ? year : null;
+        } else if (/year/.test(key)) {
+          args[rawName] = year;
+        } else {
+          args[rawName] = null;
         }
-        // หากเป็น error อื่นที่ไม่ใช่ PGRST202 (ไม่พบ signature) ให้หยุดลองและสลับไป Fallback
-        if (res.error && res.error.code !== "PGRST202") {
-          console.warn("RPC get_annual_overview fallback:", res.error.message);
-          return null;
-        }
-      }
-      return null;
+      });
+
+      const res = await sb.rpc(rpcSpec.rpcName, args);
+      if (res.error || !res.data) return null;
+      return AdminAnnual.normalizeRpcPayload(res.data, yearType, year);
     },
 
     normalizeRpcPayload(raw, yearType, year) {
-      // กรณี RPC คืนอาเรย์ของกิจกรรมพร้อมค่าสถิติ หรือคืนอ็อบเจกต์ที่มีฟิลด์ activities
       let actRows = null;
       if (Array.isArray(raw)) {
         actRows = raw;
       } else if (raw && typeof raw === "object") {
-        if (Array.isArray(raw.activities)) {
-          actRows = raw.activities;
-        } else if (Array.isArray(raw.items)) {
-          actRows = raw.items;
-        }
+        if (Array.isArray(raw.activities)) actRows = raw.activities;
+        else if (Array.isArray(raw.items)) actRows = raw.items;
       }
 
       if (!Array.isArray(actRows)) return null;
@@ -295,24 +378,23 @@
     },
 
     async fetchAnnualFallback(yearType, year) {
-      const yearField = yearType === "fiscal" ? "fiscal_year" : "academic_year";
-      const { data: acts, error: actErr } = await sb
-        .from("activities")
-        .select("*")
-        .eq(yearField, year)
-        .order("event_date", { ascending: false });
-
+      const { data: allActs, error: actErr } = await sb.from("activities").select("*");
       if (actErr) throw actErr;
-      const actList = acts || [];
+
+      const actList = (allActs || [])
+        .filter((a) => getActYearByType(a, yearType) === year)
+        .sort((a, b) => String(getActDate(b)).localeCompare(String(getActDate(a))));
+
       if (!actList.length) {
         return AdminAnnual.buildAggregatesFromActivities([], yearType, year);
       }
 
       const actIds = actList.map((a) => a.id);
 
-      // ดึง responses ของกิจกรรมในปีที่เลือก
+      // 1) ดึง responses ของกิจกรรมในปีที่เลือก
+      const respTable = await resolveResponsesTable();
       const responses = await fetchAllPaginated(() =>
-        sb.from("responses").select("id, activity_id").in("activity_id", actIds)
+        sb.from(respTable).select("id, activity_id").in("activity_id", actIds)
       );
 
       const respCountMap = new Map();
@@ -323,43 +405,32 @@
         respToActMap.set(String(r.id), aid);
       });
 
-      // ดึงคะแนน rating จาก answers
+      // 2) ดึงคะแนน rating จากตาราง response_answers (ใช้ select("*") เพื่อรองรับทุกชื่อคอลัมน์)
       const scoreSumMap = new Map();
       const scoreCountMap = new Map();
 
       if (responses.length > 0) {
-        const fetchAnswersByAct = async (tbl) => {
-          const probe = await sb.from(tbl).select("activity_id, rating_value").in("activity_id", actIds).limit(1);
-          if (probe.error) return null;
-          return fetchAllPaginated(() =>
-            sb.from(tbl).select("activity_id, rating_value").in("activity_id", actIds).not("rating_value", "is", null)
+        const ansInfo = await resolveAnswersTable();
+
+        if (ansInfo.hasActivityId) {
+          const ansRows = await fetchAllPaginated(() =>
+            sb.from(ansInfo.table).select("*").in("activity_id", actIds)
           );
-        };
-
-        let ansRows = await fetchAnswersByAct(answersTableName);
-        if (ansRows === null && answersTableName === "answers") {
-          const alt = await fetchAnswersByAct("response_answers");
-          if (alt !== null) {
-            answersTableName = "response_answers";
-            ansRows = alt;
-          }
-        }
-
-        if (Array.isArray(ansRows)) {
           ansRows.forEach((ans) => {
             const sc = extractScore(ans);
             if (sc === null) return;
-            const aid = String(ans.activity_id);
+            const aid = String(ans.activity_id || respToActMap.get(String(ans.response_id)) || "");
+            if (!aid) return;
             scoreSumMap.set(aid, (scoreSumMap.get(aid) || 0) + sc);
             scoreCountMap.set(aid, (scoreCountMap.get(aid) || 0) + 1);
           });
         } else {
-          // Fallback กรณี answers ไม่มีคอลัมน์ activity_id: แบ่งชุดตาม response_id
           const respIds = responses.map((r) => r.id);
-          for (let i = 0; i < respIds.length; i += 200) {
-            const chunk = respIds.slice(i, i + 200);
+          const chunkSize = 150;
+          for (let i = 0; i < respIds.length; i += chunkSize) {
+            const chunk = respIds.slice(i, i + chunkSize);
             const rows = await fetchAllPaginated(() =>
-              sb.from(answersTableName).select("response_id, rating_value").in("response_id", chunk)
+              sb.from(ansInfo.table).select("*").in("response_id", chunk)
             );
             rows.forEach((ans) => {
               const sc = extractScore(ans);
@@ -420,7 +491,7 @@
       const kpiPassedCount = evaluatedActivities.filter((a) => a.kpi_passed).length;
       const kpiPassRate = evaluatedActivities.length > 0 ? (kpiPassedCount / evaluatedActivities.length) * 100 : 0;
 
-      // สรุปรายเดือน (เรียงตามรอบปีการศึกษาหรือปีงบประมาณ)
+      // สรุปรายเดือน
       const monthOrder = getOrderedMonths(yearType);
       const monthBucket = new Map();
       monthOrder.forEach((m) => {
@@ -529,7 +600,6 @@
       const badge = $("annual-period-badge");
       if (badge) badge.textContent = d.periodLabel;
 
-      // 4 KPI Cards
       $("annual-kpi-activities").textContent = `${formatInt(d.totalActivities)} โครงการ`;
       $("annual-kpi-activities-sub").textContent = `เปิดรับ ${formatInt(d.openActivities)} • ปิดรับ ${formatInt(
         d.totalActivities - d.openActivities
@@ -783,7 +853,6 @@
 
       const wb = global.XLSX.utils.book_new();
 
-      // ชีต 1: ภาพรวมรายปี
       const sheet1 = [
         [CONFIG.ORG_NAME],
         [`รายงานสรุปภาพรวมผลการประเมินกิจกรรม ประจำ${d.periodLabel}`],
@@ -807,7 +876,6 @@
       });
       global.XLSX.utils.book_append_sheet(wb, global.XLSX.utils.aoa_to_sheet(sheet1), "ภาพรวมรายปี");
 
-      // ชีต 2: สรุปรายหน่วยงาน
       const sheet2 = [["ลำดับ", "หน่วยงาน / องค์กรผู้จัด", "จำนวนกิจกรรม", "ผู้ตอบสะสม (คน)", "คะแนนเฉลี่ย (x̄)", "ร้อยละ (%)", "ระดับความพึงพอใจ"]];
       d.organizers.forEach((o, idx) => {
         sheet2.push([
@@ -822,7 +890,6 @@
       });
       global.XLSX.utils.book_append_sheet(wb, global.XLSX.utils.aoa_to_sheet(sheet2), "สรุปรายหน่วยงาน");
 
-      // ชีต 3: รายการกิจกรรมทั้งหมด
       const sheet3 = [["ลำดับ", "รหัส", "ชื่อกิจกรรม", "หน่วยงานผู้จัด", "วันที่จัด", "ผู้ตอบ (คน)", "ค่าเฉลี่ย (x̄)", "ร้อยละ (%)", "ระดับ", "เกณฑ์ KPI"]];
       d.activities.forEach((a, idx) => {
         sheet3.push([
