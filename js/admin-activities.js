@@ -46,7 +46,15 @@
   function getActDate(act) {
     return (act && (act.event_date || act.activity_date || act.date)) || "";
   }
-
+   
+function getActTargetCount(act) {
+    if (!act) return null;
+    const raw = act.target_participants ?? act.target_count;
+    if (raw === null || raw === undefined || raw === "") return null;
+    const n = Number(raw);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  }
+   
   function getActOpenAt(act) {
     return (
       (act &&
