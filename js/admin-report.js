@@ -493,7 +493,7 @@
 
     computeReportMetrics(activity, questions, responses, answers) {
       const totalRespondents = responses.length;
-      const targetCount = Number(activity.target_count || 0);
+      const targetCount = Number(activity.target_participants ?? activity.target_count ?? 0);
       const responseRate = targetCount > 0 ? (totalRespondents / targetCount) * 100 : null;
 
       const answersByQuestion = new Map();
