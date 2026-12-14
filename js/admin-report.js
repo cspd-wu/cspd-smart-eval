@@ -15,6 +15,7 @@
     formatInt,
     formatThaiDate,
     formatThaiDateTime,
+    deriveThaiYears,
     calcMean,
     calcSD,
     scoreToPercent,
@@ -29,8 +30,9 @@
   let feedbackDisplayLimits = {};
   let feedbackFilterModes = {}; // 'filtered' | 'pinned' | 'hidden'
   let printFeedbackModes = {}; // qId -> 'all' | 'pinned' | 'none'
-  let answersTableName = "answers";
   let questionsTableName = "activity_questions";
+  let responsesTableName = "responses";
+  let answersTableName = "answers";
 
   const PASTEL_BAR_COLORS = [
     "rgba(139, 92, 246, 0.82)",
@@ -51,7 +53,7 @@
   ];
 
   // =========================================================================
-  // Paginated Fetch Helper (รองรับผู้ตอบ 3,000+ คน ไม่ติดลิมิต 1,000 แถวของ Supabase)
+  // Paginated Fetch & Flexible Field Helpers
   // =========================================================================
   async function fetchAllPaginated(buildQuery, pageSize = 1000) {
     const allRows = [];
@@ -69,34 +71,65 @@
   }
 
   function getActCode(act) {
-    return (act && (act.activity_code || act.code)) || "-";
+    return (act && (act.code || act.activity_code)) || "-";
   }
 
   function getActOrganizer(act) {
-    return (act && (act.organizer || act.organizer_unit || act.organization)) || "-";
+    return (act && (act.organizer || act.organizer_unit || act.organization || act.department)) || "-";
   }
 
   function getActLocation(act) {
-    return (act && (act.location || act.venue)) || "-";
+    return (act && (act.location || act.venue || act.place)) || "-";
   }
 
   function getActDate(act) {
-    return (act && (act.event_date || act.activity_date)) || "";
+    return (act && (act.event_date || act.activity_date || act.date)) || "";
+  }
+
+  function getActAcademicYear(act) {
+    if (!act) return null;
+    if (act.academic_year) return Number(act.academic_year);
+    const d = getActDate(act);
+    return d ? deriveThaiYears(d).academicYear : null;
+  }
+
+  function getActFiscalYear(act) {
+    if (!act) return null;
+    if (act.fiscal_year) return Number(act.fiscal_year);
+    const d = getActDate(act);
+    return d ? deriveThaiYears(d).fiscalYear : null;
+  }
+
+  function getActResponseCount(act) {
+    if (!act) return 0;
+    if (typeof act._responseCount === "number") return act._responseCount;
+    if (Array.isArray(act.responses) && act.responses.length > 0 && typeof act.responses[0].count === "number") {
+      return act.responses[0].count;
+    }
+    if (typeof act.response_count === "number") return act.response_count;
+    return 0;
+  }
+
+  function isOpenQuestionType(rawVal) {
+    const v = String(rawVal || "").toLowerCase();
+    return /open|text|feedback|comment|suggest|essay|part_?3|sec_?3/.test(v);
   }
 
   function extractRatingScore(ans) {
-    const raw = ans.rating_value ?? ans.score ?? ans.rating;
+    const raw = ans.rating_value ?? ans.score ?? ans.rating ?? ans.score_value;
     const n = Number(raw);
     return Number.isFinite(n) && n >= 1 && n <= 5 ? n : null;
   }
 
   function extractOpenText(ans) {
-    const raw = ans.text_value ?? ans.answer_text ?? ans.text_answer ?? "";
+    const raw = ans.text_value ?? ans.answer_text ?? ans.text_answer ?? ans.open_text ?? "";
     return String(raw || "").trim();
   }
 
   function getResponseRole(resp) {
-    return String(resp.role ?? resp.status ?? resp.participant_role ?? "").trim();
+    return String(
+      resp.role ?? resp.status ?? resp.participant_role ?? resp.participant_status ?? resp.respondent_status ?? ""
+    ).trim();
   }
 
   // =========================================================================
@@ -122,9 +155,16 @@
 
       const refreshBtn = $("btn-refresh-report");
       if (refreshBtn) {
-        refreshBtn.addEventListener("click", () => {
+        refreshBtn.addEventListener("click", async () => {
+          await AdminReport.ensureActivitiesLoaded(true);
+          AdminReport.populateYearFilter();
+          AdminReport.populateActivitySelector(false);
           const val = actSel ? actSel.value : "";
-          if (val) AdminReport.loadReport(val, true);
+          if (val) {
+            await AdminReport.loadReport(val, true);
+          } else {
+            Utils.showToast("รีเฟรชรายการกิจกรรมเรียบร้อยแล้ว", "success");
+          }
         });
       }
 
@@ -144,7 +184,7 @@
         exportPartBtn.addEventListener("click", () => AdminReport.exportParticipantsExcel());
       }
 
-      // Modal พิมพ์ A4 (เหลือเฉพาะปุ่มสั่งพิมพ์ / บันทึกเป็น PDF)
+      // Modal พิมพ์ A4 (เฉพาะปุ่มสั่งพิมพ์ / บันทึกเป็น PDF)
       const closePrintBtn = $("btn-close-print-a4");
       if (closePrintBtn) {
         closePrintBtn.addEventListener("click", () => AdminReport.closePrintModal());
@@ -171,10 +211,44 @@
       }
     },
 
-    async openTab() {
-      if (!State.adminActivities.length && global.CSPD.AdminActivities) {
-        await global.CSPD.AdminActivities.loadAdminActivities(false);
+    async ensureActivitiesLoaded(forceReload = false) {
+      if (!forceReload && Array.isArray(State.adminActivities) && State.adminActivities.length > 0) {
+        return State.adminActivities;
       }
+
+      if (global.CSPD.AdminActivities && typeof global.CSPD.AdminActivities.loadAdminActivities === "function") {
+        await global.CSPD.AdminActivities.loadAdminActivities(false);
+        if (Array.isArray(State.adminActivities) && State.adminActivities.length > 0) {
+          return State.adminActivities;
+        }
+      }
+
+      // Fallback: คิวรีตรงจากตาราง activities
+      if (!sb) return [];
+      try {
+        let rows = [];
+        const withCount = await sb.from("activities").select("*, responses(count)");
+        if (!withCount.error && Array.isArray(withCount.data)) {
+          rows = withCount.data;
+        } else {
+          const plain = await sb.from("activities").select("*");
+          if (plain.error) throw plain.error;
+          rows = plain.data || [];
+        }
+
+        State.adminActivities = rows
+          .map((r) => ({ ...r, _responseCount: getActResponseCount(r) }))
+          .sort((a, b) => String(getActDate(b)).localeCompare(String(getActDate(a))));
+        return State.adminActivities;
+      } catch (err) {
+        console.error("Report load activities fallback error:", err);
+        Utils.showToast(`โหลดรายการกิจกรรมไม่สำเร็จ: ${err.message || err}`, "error");
+        return [];
+      }
+    },
+
+    async openTab() {
+      await AdminReport.ensureActivitiesLoaded(false);
       AdminReport.populateYearFilter();
       AdminReport.populateActivitySelector(false);
 
@@ -189,9 +263,7 @@
     },
 
     async selectAndLoadActivity(activityId) {
-      if (!State.adminActivities.length && global.CSPD.AdminActivities) {
-        await global.CSPD.AdminActivities.loadAdminActivities(false);
-      }
+      await AdminReport.ensureActivitiesLoaded(false);
       AdminReport.populateYearFilter();
       const yearSel = $("report-filter-year");
       if (yearSel) yearSel.value = "all";
@@ -207,14 +279,14 @@
       if (!sel) return;
       const prev = sel.value;
       const years = Array.from(
-        new Set(State.adminActivities.map((a) => a.academic_year).filter(Boolean))
+        new Set((State.adminActivities || []).map(getActAcademicYear).filter(Boolean))
       ).sort((a, b) => Number(b) - Number(a));
 
       sel.innerHTML =
         `<option value="all">ทุกปีการศึกษา</option>` +
         years.map((y) => `<option value="${escapeHtml(y)}">ปีการศึกษา ${escapeHtml(y)}</option>`).join("");
 
-      if (prev && (prev === "all" || years.map(String).includes(prev))) {
+      if (prev && (prev === "all" || years.map(String).includes(String(prev)))) {
         sel.value = prev;
       }
     },
@@ -225,9 +297,10 @@
       if (!actSel) return;
 
       const prevId = actSel.value;
-      const list = State.adminActivities.filter(
-        (a) => yearVal === "all" || String(a.academic_year || "") === yearVal
-      );
+      const list = (State.adminActivities || []).filter((a) => {
+        if (yearVal === "all") return true;
+        return String(getActAcademicYear(a) || "") === String(yearVal);
+      });
 
       if (!list.length) {
         actSel.innerHTML = `<option value="">-- ไม่มีกิจกรรมในปีการศึกษานี้ --</option>`;
@@ -238,7 +311,7 @@
       actSel.innerHTML = list
         .map((a) => {
           const code = getActCode(a);
-          const count = Number(a._responseCount || 0);
+          const count = getActResponseCount(a);
           return `<option value="${escapeHtml(a.id)}">[${escapeHtml(code)}] ${escapeHtml(a.title)} (${formatInt(count)} คน)</option>`;
         })
         .join("");
@@ -286,29 +359,22 @@
           .single();
         if (actErr) throw actErr;
 
-        // 2) ดึงชุดคำถามทั้งหมด (รวมข้อที่ถูกซ่อนใน Safe Edit เพื่อไม่ให้สถิติเก่าหาย)
-        let qRes = await sb
-          .from(questionsTableName)
-          .select("*")
-          .eq("activity_id", activityId)
-          .order("sort_order", { ascending: true });
-
-        if (qRes.error && questionsTableName === "questions") {
-          const altQ = await sb
-            .from("activity_questions")
-            .select("*")
-            .eq("activity_id", activityId)
-            .order("sort_order", { ascending: true });
+        // 2) ดึงชุดคำถามทั้งหมด (รองรับทั้ง activity_questions และ questions รวมถึง section_type)
+        let qRes = await sb.from(questionsTableName).select("*").eq("activity_id", activityId);
+        if (qRes.error) {
+          const altTable = questionsTableName === "activity_questions" ? "questions" : "activity_questions";
+          const altQ = await sb.from(altTable).select("*").eq("activity_id", activityId);
           if (!altQ.error) {
-            questionsTableName = "activity_questions";
+            questionsTableName = altTable;
             qRes = altQ;
           }
         }
         if (qRes.error) throw qRes.error;
-const questions = (qRes.data || [])
+
+        const questions = (qRes.data || [])
           .map((q, idx) => {
-            const rawType = String(q.section_type || q.question_type || q.type || "rating").toLowerCase();
-            const isOpenText = /open|text|feedback|comment|suggest|essay|part_?3|sec_?3/.test(rawType);
+            const rawType = q.section_type || q.question_type || q.type || "rating";
+            const isOpenText = isOpenQuestionType(rawType);
             return {
               id: String(q.id),
               question_type: isOpenText ? "open_text" : "rating",
@@ -320,16 +386,9 @@ const questions = (qRes.data || [])
             };
           })
           .sort((a, b) => a.sort_order - b.sort_order);
-        }));
 
         // 3) ดึง responses ทั้งหมดแบบแบ่งหน้า (รองรับ 3,000+ รายการ)
-        const responses = await fetchAllPaginated(() =>
-          sb
-            .from("responses")
-            .select("*")
-            .eq("activity_id", activityId)
-            .order("created_at", { ascending: true })
-        );
+        const responses = await AdminReport.fetchResponsesForActivity(activityId);
 
         // 4) ดึง answers ทั้งหมดแบบแบ่งหน้า
         let answers = [];
@@ -342,7 +401,6 @@ const questions = (qRes.data || [])
         const reportData = AdminReport.computeReportMetrics(activity, questions, responses, answers);
         State.currentReport = reportData;
 
-        // รีเซ็ตสถานะการแสดงผลความเห็นสำหรับกิจกรรมใหม่
         feedbackDisplayLimits = {};
         feedbackFilterModes = {};
         printFeedbackModes = {};
@@ -352,7 +410,6 @@ const questions = (qRes.data || [])
           printFeedbackModes[sec.question.id] = "all";
         });
 
-        // เลือกมิติข้อมูลทั่วไปแรกที่มีข้อมูลจริง
         const firstAvailableDemo = DEMO_DIMENSIONS.find(
           (d) => reportData.demographics[d.key] && reportData.demographics[d.key].total > 0
         );
@@ -373,50 +430,65 @@ const questions = (qRes.data || [])
       }
     },
 
-    async fetchAnswersForResponses(activityId, responseIds) {
-      // ลองคิวรีตรงด้วย activity_id ก่อน (เร็วที่สุดหากตาราง answers มีคอลัมน์ activity_id)
-      const tryByActivity = async (tbl) => {
-        const probe = await sb.from(tbl).select("*").eq("activity_id", activityId).limit(1);
-        if (probe.error) return null;
-        return fetchAllPaginated(() =>
-          sb.from(tbl).select("*").eq("activity_id", activityId).order("id", { ascending: true })
-        );
-      };
+    async fetchResponsesForActivity(activityId) {
+      const candidates =
+        responsesTableName === "responses"
+          ? ["responses", "evaluation_responses"]
+          : [responsesTableName, "responses"];
 
-      const directA = await tryByActivity(answersTableName);
-      if (directA !== null) return directA;
-
-      if (answersTableName === "answers") {
-        const directAlt = await tryByActivity("response_answers");
-        if (directAlt !== null) {
-          answersTableName = "response_answers";
-          return directAlt;
-        }
-      }
-
-      // Fallback: แบ่งชุด response_id ทีละ 150 รายการเพื่อป้องกัน URL Query ยาวเกิน
-      const tryByChunks = async (tbl) => {
-        const collected = [];
-        const chunkSize = 150;
-        for (let i = 0; i < responseIds.length; i += chunkSize) {
-          const chunk = responseIds.slice(i, i + chunkSize);
+      let lastErr = null;
+      for (const tbl of candidates) {
+        try {
           const rows = await fetchAllPaginated(() =>
-            sb.from(tbl).select("*").in("response_id", chunk)
+            sb.from(tbl).select("*").eq("activity_id", activityId).order("created_at", { ascending: true })
           );
-          collected.push(...rows);
+          responsesTableName = tbl;
+          return rows;
+        } catch (err1) {
+          // Fallback กรณีไม่มีคอลัมน์ created_at
+          try {
+            const rows2 = await fetchAllPaginated(() =>
+              sb.from(tbl).select("*").eq("activity_id", activityId)
+            );
+            responsesTableName = tbl;
+            return rows2;
+          } catch (err2) {
+            lastErr = err2;
+          }
         }
-        return collected;
-      };
-
-      try {
-        return await tryByChunks(answersTableName);
-      } catch (err) {
-        if (answersTableName === "answers") {
-          answersTableName = "response_answers";
-          return await tryByChunks("response_answers");
-        }
-        throw err;
       }
+      throw lastErr || new Error("ไม่สามารถดึงข้อมูลผู้ตอบแบบประเมินได้");
+    },
+
+    async fetchAnswersForResponses(activityId, responseIds) {
+      const candidateTables = Array.from(
+        new Set([answersTableName, "answers", "response_answers", "evaluation_answers"])
+      );
+
+      for (const tbl of candidateTables) {
+        // ลองคิวรีตรงด้วย activity_id ก่อน (เร็วที่สุดหากตารางมีคอลัมน์ activity_id)
+        const probeByAct = await sb.from(tbl).select("*").eq("activity_id", activityId).limit(1);
+        if (!probeByAct.error) {
+          answersTableName = tbl;
+          return fetchAllPaginated(() => sb.from(tbl).select("*").eq("activity_id", activityId));
+        }
+
+        // Fallback: แบ่งชุด response_id ทีละ 150 รายการเพื่อป้องกัน URL ยาวเกิน
+        const probeByResp = await sb.from(tbl).select("*").in("response_id", responseIds.slice(0, 1)).limit(1);
+        if (!probeByResp.error) {
+          answersTableName = tbl;
+          const collected = [];
+          const chunkSize = 150;
+          for (let i = 0; i < responseIds.length; i += chunkSize) {
+            const chunk = responseIds.slice(i, i + chunkSize);
+            const rows = await fetchAllPaginated(() => sb.from(tbl).select("*").in("response_id", chunk));
+            collected.push(...rows);
+          }
+          return collected;
+        }
+      }
+
+      throw new Error("ไม่พบตารางเก็บคำตอบแบบประเมินในฐานข้อมูล");
     },
 
     computeReportMetrics(activity, questions, responses, answers) {
@@ -424,7 +496,6 @@ const questions = (qRes.data || [])
       const targetCount = Number(activity.target_count || 0);
       const responseRate = targetCount > 0 ? (totalRespondents / targetCount) * 100 : null;
 
-      // จัดกลุ่ม answers ตาม question_id
       const answersByQuestion = new Map();
       const answersByResponse = new Map();
       answers.forEach((ans) => {
@@ -445,10 +516,9 @@ const questions = (qRes.data || [])
       const allRatingScores = [];
       const criteriaStats = [];
 
-      ratingQuestions.forEach((q, idx) => {
+      ratingQuestions.forEach((q) => {
         const qAnswers = answersByQuestion.get(q.id) || [];
         const scores = qAnswers.map(extractRatingScore).filter((s) => s !== null);
-        // ข้ามข้อที่ถูกซ่อนและไม่มีผู้ตอบเลย
         if (!q.is_active && scores.length === 0) return;
 
         scores.forEach((s) => allRatingScores.push(s));
@@ -475,8 +545,7 @@ const questions = (qRes.data || [])
       const totalLevel = interpretScore(totalMean);
       const isKpiPassed = totalRespondents > 0 && totalMean >= CONFIG.DEFAULT_KPI_PASS_SCORE;
 
-      // 2) สูตรการ์ด "ความพึงพอใจโดยรวม" — แปลงค่าเฉลี่ยข้อภาพรวมเป็นร้อยละ ((x̄ ÷ 5) × 100)
-      //    กรณีไม่มีข้อภาพรวม (หรือข้อภาพรวมไม่มีคำตอบ) ให้ใช้ค่าเฉลี่ยรวมทุกประเด็นแทนอัตโนมัติ
+      // 2) การ์ด "ความพึงพอใจโดยรวม" — แปลงค่าเฉลี่ยข้อภาพรวมเป็นร้อยละ ((x̄ ÷ 5) × 100)
       const overallItem =
         criteriaStats.find((c) => c.question.is_overall && c.count > 0) ||
         criteriaStats.find((c) => c.question.question_text.includes("ความพึงพอใจโดยรวม") && c.count > 0) ||
@@ -510,7 +579,7 @@ const questions = (qRes.data || [])
         demographics[dim.key] = { label: dim.label, total, items };
       });
 
-      // 4) ข้อคำถามปลายเปิด (แยกอิสระแต่ละข้อ พร้อมสถานะ meaningful / is_pinned / is_hidden)
+      // 4) ข้อคำถามปลายเปิด (แยกอิสระแต่ละข้อ)
       const openQuestions = questions.filter((q) => q.question_type === "open_text");
       const openSections = openQuestions
         .map((q) => {
@@ -568,7 +637,6 @@ const questions = (qRes.data || [])
       if (!r) return;
       const act = r.activity;
 
-      // หัวการ์ดกิจกรรม
       const titleEl = $("report-act-title");
       const metaEl = $("report-act-meta");
       const codeEl = $("report-act-code");
@@ -580,7 +648,7 @@ const questions = (qRes.data || [])
       }
       if (codeEl) codeEl.textContent = `รหัส: ${getActCode(act)}`;
       if (yearsEl) {
-        yearsEl.textContent = `ปีการศึกษา ${act.academic_year || "-"} | ปีงบประมาณ ${act.fiscal_year || "-"}`;
+        yearsEl.textContent = `ปีการศึกษา ${getActAcademicYear(act) || "-"} | ปีงบประมาณ ${getActFiscalYear(act) || "-"}`;
       }
 
       // 5 การ์ด KPI
@@ -619,7 +687,6 @@ const questions = (qRes.data || [])
         }
       }
 
-      // วาดกราฟและตาราง
       AdminReport.renderCriteriaChart();
       AdminReport.renderDemoSwitcherAndChart();
       AdminReport.renderCriteriaTable();
@@ -812,7 +879,6 @@ const questions = (qRes.data || [])
       let rowsHtml = "";
 
       if (hasCategories) {
-        // จัดกลุ่มตามหมวดหมู่พร้อมแถวสรุปรายหมวด
         const groups = [];
         const groupMap = new Map();
         r.criteriaStats.forEach((c) => {
@@ -863,7 +929,6 @@ const questions = (qRes.data || [])
         });
       }
 
-      // แถวสรุปภาพรวมทุกประเด็น
       rowsHtml += `
         <tr class="bg-gradient-to-r from-violet-50 to-pink-50 font-bold border-t-2 border-violet-200">
           <td class="py-3.5 px-3"></td>
@@ -1062,7 +1127,6 @@ const questions = (qRes.data || [])
         })
         .join("");
 
-      // ผูกปุ่มสลับหมวด / ปักหมุด / ซ่อน / โหลดเพิ่มเติม
       container.querySelectorAll("[data-fb-mode]").forEach((btn) => {
         btn.addEventListener("click", () => {
           const qid = btn.getAttribute("data-fb-qid");
@@ -1110,7 +1174,6 @@ const questions = (qRes.data || [])
 
       const nextVal = !entry[fieldName];
       const patch = { [fieldName]: nextVal };
-      // ถ้าปักหมุดให้ยกเลิกการซ่อนอัตโนมัติ
       if (fieldName === "is_pinned" && nextVal) patch.is_hidden = false;
 
       try {
@@ -1141,7 +1204,7 @@ const questions = (qRes.data || [])
     },
 
     // =======================================================================
-    // Modal พิมพ์รายงานขนาด A4 (ฟอนต์ Sarabun ไม่มีส่วนลงนาม — เหลือเฉพาะปุ่มสั่งพิมพ์)
+    // Modal พิมพ์รายงานขนาด A4 (ฟอนต์ Sarabun ไม่มีส่วนลงนาม — เฉพาะปุ่มสั่งพิมพ์)
     // =======================================================================
     openPrintModal() {
       const r = State.currentReport;
@@ -1257,7 +1320,7 @@ const questions = (qRes.data || [])
 
       let sectionNo = 1;
 
-      // 1) ตารางสรุปข้อมูลทั่วไป (ถ้าเปิดและมีข้อมูล)
+      // 1) ตารางสรุปข้อมูลทั่วไป
       let demoSectionHtml = "";
       const activeDemos = DEMO_DIMENSIONS.filter((d) => r.demographics[d.key] && r.demographics[d.key].total > 0);
       if (includeDemo && activeDemos.length > 0) {
@@ -1415,7 +1478,7 @@ const questions = (qRes.data || [])
         </div>
       `;
 
-      // 3) ส่วนข้อคำถามปลายเปิด (แยกอิสระตามที่ตั้งค่าใน Modal)
+      // 3) ส่วนข้อคำถามปลายเปิด
       let openSectionsHtml = "";
       r.openSections.forEach((sec) => {
         const mode = printFeedbackModes[sec.question.id] || "all";
@@ -1470,8 +1533,8 @@ const questions = (qRes.data || [])
             </div>
             <div style="text-align:right; font-size:12px; color:#475569; white-space:nowrap; flex-shrink:0;">
               <div style="font-weight:700; color:#5b21b6;">รหัส: ${escapeHtml(getActCode(act))}</div>
-              <div>ปีการศึกษา ${escapeHtml(act.academic_year || "-")}</div>
-              <div>ปีงบประมาณ ${escapeHtml(act.fiscal_year || "-")}</div>
+              <div>ปีการศึกษา ${escapeHtml(getActAcademicYear(act) || "-")}</div>
+              <div>ปีงบประมาณ ${escapeHtml(getActFiscalYear(act) || "-")}</div>
             </div>
           </div>
 
@@ -1618,7 +1681,6 @@ const questions = (qRes.data || [])
       const act = r.activity;
       const wb = global.XLSX.utils.book_new();
 
-      // ชีตที่ 1: สรุปสถิติ
       const summaryRows = [
         [CONFIG.ORG_NAME],
         ["รายงานสรุปผลการประเมินความพึงพอใจกิจกรรม"],
@@ -1628,7 +1690,7 @@ const questions = (qRes.data || [])
         ["หน่วยงานผู้จัด", getActOrganizer(act)],
         ["วันที่จัดกิจกรรม", formatThaiDate(getActDate(act))],
         ["สถานที่จัด", getActLocation(act)],
-        ["ปีการศึกษา / ปีงบประมาณ", `${act.academic_year || "-"} / ${act.fiscal_year || "-"}`],
+        ["ปีการศึกษา / ปีงบประมาณ", `${getActAcademicYear(act) || "-"} / ${getActFiscalYear(act) || "-"}`],
         ["จำนวนผู้ตอบ (คน)", r.totalRespondents],
         ["ค่าเฉลี่ยรวม (x̄)", Number(formatNum(r.totalMean))],
         ["ส่วนเบี่ยงเบนมาตรฐานรวม (S.D.)", Number(formatNum(r.totalSD))],
@@ -1664,7 +1726,6 @@ const questions = (qRes.data || [])
       const wsSummary = global.XLSX.utils.aoa_to_sheet(summaryRows);
       global.XLSX.utils.book_append_sheet(wb, wsSummary, "สรุปสถิติ");
 
-      // ชีตที่ 2: ผลประเมินดิบ (ปกปิดตัวตน 100% — ไม่มีคอลัมน์รหัสนักศึกษา)
       const orderedQuestions = [
         ...r.criteriaStats.map((c) => c.question),
         ...r.openSections.map((s) => s.question)
@@ -1717,7 +1778,7 @@ const questions = (qRes.data || [])
     },
 
     // =======================================================================
-    // Dual Export ไฟล์ที่ 2: รายชื่อผู้ตอบ (.xlsx แยกต่างหาก — มีเฉพาะรหัสนักศึกษา+เวลา)
+    // Dual Export ไฟล์ที่ 2: รายชื่อผู้ตอบ (.xlsx แยกต่างหาก — เฉพาะรหัสนักศึกษา+เวลา)
     // =======================================================================
     async exportParticipantsExcel() {
       const r = State.currentReport;
@@ -1732,7 +1793,6 @@ const questions = (qRes.data || [])
       try {
         Utils.setLoading(true, "กำลังเตรียมไฟล์รายชื่อผู้ตอบแบบประเมิน...");
 
-        // ลองดึงจากตาราง participant_logs (หรือชื่อสำรองตาม Schema)
         let rows = null;
         const candidateTables = ["participant_logs", "evaluation_participants", "participants"];
         for (const tbl of candidateTables) {
@@ -1746,8 +1806,7 @@ const questions = (qRes.data || [])
             );
             rows = fetched;
             break;
-          } catch (err) {
-            // หากคอลัมน์ submitted_at ไม่มี ลองเรียงด้วย created_at
+          } catch (_) {
             try {
               const fetched2 = await fetchAllPaginated(() =>
                 sb
@@ -1758,8 +1817,8 @@ const questions = (qRes.data || [])
               );
               rows = fetched2;
               break;
-            } catch (_) {
-              // ลองตารางถัดไป
+            } catch (__) {
+              // try next table
             }
           }
         }
