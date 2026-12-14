@@ -46,15 +46,15 @@
   function getActDate(act) {
     return (act && (act.event_date || act.activity_date || act.date)) || "";
   }
-   
-function getActTargetCount(act) {
+
+  function getActTargetCount(act) {
     if (!act) return null;
     const raw = act.target_participants ?? act.target_count;
     if (raw === null || raw === undefined || raw === "") return null;
     const n = Number(raw);
     return Number.isFinite(n) && n > 0 ? n : null;
   }
-   
+
   function getActOpenAt(act) {
     return (
       (act &&
@@ -141,22 +141,210 @@ function getActTargetCount(act) {
     };
   }
 
-  function getGeneralFieldFlags(act) {
-    const cfg = (act && (act.general_fields || act.form_config || act.fields_config || act)) || {};
-    const pickBool = (keys, fallback) => {
-      for (const k of keys) {
-        if (typeof cfg[k] === "boolean") return cfg[k];
-        if (act && typeof act[k] === "boolean") return act[k];
+  // =========================================================================
+  // General Info Fields Auto-Detector (Boolean Columns & JSONB Object/Array)
+  // =========================================================================
+  const GENERAL_JSON_EXACT = [
+    "general_fields",
+    "general_info_config",
+    "general_config",
+    "form_config",
+    "fields_config",
+    "field_config",
+    "demographics_config",
+    "demographic_config",
+    "demographic_fields",
+    "demographics",
+    "part1_config",
+    "part1_fields",
+    "respondent_fields",
+    "collect_fields",
+    "enabled_fields",
+    "form_settings"
+  ];
+
+  const GENERAL_FIELD_MATCHERS = {
+    student_id: {
+      exact: [
+        "collect_student_id",
+        "ask_student_id",
+        "show_student_id",
+        "enable_student_id",
+        "require_student_id",
+        "use_student_id",
+        "include_student_id",
+        "student_id_enabled"
+      ],
+      colRegex: /student_?id|std_?id/i,
+      jsonKeyRegex: /student|std_?id|^sid$/i
+    },
+    faculty: {
+      exact: [
+        "collect_faculty",
+        "ask_faculty",
+        "show_faculty",
+        "enable_faculty",
+        "require_faculty",
+        "use_faculty",
+        "include_faculty",
+        "faculty_enabled"
+      ],
+      colRegex:
+        /^(collect|ask|show|enable|use|include|require|req|need|has|is_).*(faculty|school)|faculty_(enabled|required|visible|active)/i,
+      jsonKeyRegex: /faculty|school/i
+    },
+    year_level: {
+      exact: [
+        "collect_year_level",
+        "ask_year_level",
+        "show_year_level",
+        "enable_year_level",
+        "require_year_level",
+        "use_year_level",
+        "include_year_level",
+        "collect_year",
+        "ask_year",
+        "show_year",
+        "enable_year",
+        "require_year",
+        "year_level_enabled"
+      ],
+      colRegex:
+        /^(collect|ask|show|enable|use|include|require|req|need|has|is_).*(year_?level|year|class_?year|grade)|year_?level_(enabled|required|visible|active)/i,
+      jsonKeyRegex: /year|class_?year|grade|level/i
+    },
+    gender: {
+      exact: [
+        "collect_gender",
+        "ask_gender",
+        "show_gender",
+        "enable_gender",
+        "require_gender",
+        "use_gender",
+        "include_gender",
+        "gender_enabled"
+      ],
+      colRegex:
+        /^(collect|ask|show|enable|use|include|require|req|need|has|is_).*(gender|sex)|gender_(enabled|required|visible|active)/i,
+      jsonKeyRegex: /gender|sex/i
+    },
+    role: {
+      exact: [
+        "collect_role",
+        "collect_status",
+        "collect_participant_role",
+        "collect_participant_status",
+        "collect_respondent_status",
+        "collect_user_status",
+        "ask_role",
+        "ask_status",
+        "show_role",
+        "show_status",
+        "enable_role",
+        "enable_status",
+        "require_role",
+        "require_status",
+        "use_role",
+        "use_status",
+        "include_role",
+        "include_status",
+        "role_enabled",
+        "status_enabled"
+      ],
+      colRegex:
+        /^(collect|ask|show|enable|use|include|require|req|need|has|is_).*(role|participant_status|participant_type|respondent_status|respondent_type|user_status|user_type|status)|(role|participant_status)_(enabled|required|visible|active)/i,
+      jsonKeyRegex: /role|status|participant|respondent/i
+    }
+  };
+
+  function findGeneralJsonCol(row) {
+    if (!row || typeof row !== "object") return null;
+    const keys = Object.keys(row);
+    for (const exact of GENERAL_JSON_EXACT) {
+      if (keys.includes(exact)) return exact;
+    }
+    return (
+      keys.find((k) => {
+        if (k === "co_admin_ids" || k === "co_admins" || k === "responses") return false;
+        if (!/(general|form|field|demo|part1|respondent|collect).*(field|config|setting|option|info)/i.test(k)) {
+          return false;
+        }
+        const v = row[k];
+        return v === null || v === undefined || typeof v === "object" || typeof v === "string";
+      }) || null
+    );
+  }
+
+  function findGeneralBoolCol(row, fieldKey) {
+    if (!row || typeof row !== "object") return null;
+    const keys = Object.keys(row);
+    const matcher = GENERAL_FIELD_MATCHERS[fieldKey];
+    if (!matcher) return null;
+    for (const exact of matcher.exact) {
+      if (keys.includes(exact)) return exact;
+    }
+    return (
+      keys.find((k) => {
+        if (!matcher.colRegex.test(k)) return false;
+        const v = row[k];
+        return v === null || v === undefined || typeof v === "boolean";
+      }) || null
+    );
+  }
+
+  function parseJsonMaybe(val) {
+    if (typeof val !== "string") return val;
+    const trimmed = val.trim();
+    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+      try {
+        return JSON.parse(trimmed);
+      } catch (_) {
+        return val;
       }
-      return fallback;
-    };
-    return {
-      student_id: pickBool(["collect_student_id", "ask_student_id", "require_student_id", "student_id"], true),
-      faculty: pickBool(["collect_faculty", "ask_faculty", "faculty"], true),
-      year_level: pickBool(["collect_year_level", "ask_year_level", "year_level"], false),
-      gender: pickBool(["collect_gender", "ask_gender", "gender"], false),
-      role: pickBool(["collect_role", "collect_status", "ask_role", "ask_status", "role", "participant_role"], false)
-    };
+    }
+    return val;
+  }
+
+  function getGeneralFieldFlags(act) {
+    const defaults = { student_id: true, faculty: true, year_level: false, gender: false, role: false };
+    if (!act || typeof act !== "object") return defaults;
+
+    const result = { ...defaults };
+    const jsonCol = findGeneralJsonCol(act);
+    const jsonVal = jsonCol ? parseJsonMaybe(act[jsonCol]) : null;
+
+    Object.keys(GENERAL_FIELD_MATCHERS).forEach((fieldKey) => {
+      const matcher = GENERAL_FIELD_MATCHERS[fieldKey];
+      let resolved;
+
+      if (Array.isArray(jsonVal)) {
+        resolved = jsonVal.some((item) => matcher.jsonKeyRegex.test(String(item || "")));
+      } else if (jsonVal && typeof jsonVal === "object") {
+        const matchedKey = Object.keys(jsonVal).find((k) => matcher.jsonKeyRegex.test(k));
+        if (matchedKey !== undefined) {
+          const v = jsonVal[matchedKey];
+          if (typeof v === "boolean") {
+            resolved = v;
+          } else if (v && typeof v === "object") {
+            const flag = v.enabled ?? v.show ?? v.active ?? v.visible ?? v.collect ?? v.required;
+            if (typeof flag === "boolean") resolved = flag;
+          }
+        }
+      }
+
+      if (resolved === undefined) {
+        const boolCol = findGeneralBoolCol(act, fieldKey);
+        if (boolCol && typeof act[boolCol] === "boolean") {
+          resolved = act[boolCol];
+        }
+      }
+
+      if (typeof resolved === "boolean") {
+        result[fieldKey] = resolved;
+      }
+    });
+
+    return result;
   }
 
   function toLocalDatetimeInputValue(isoStr) {
@@ -258,7 +446,6 @@ function getActTargetCount(act) {
     return result;
   }
 
-  // ตรวจจับค่าจริงของคอลัมน์ประเภทคำถาม (เช่น section_type = 'rating' / 'open_text' หรือ 'open_ended')
   function detectTypeValues(rows, colName) {
     let ratingVal = "rating";
     let openVal = "open_text";
@@ -308,7 +495,7 @@ function getActTargetCount(act) {
       location: { candidates: ["location", "venue", "place"], fallback: "location" },
       academicYear: { candidates: ["academic_year"], fallback: "academic_year" },
       fiscalYear: { candidates: ["fiscal_year"], fallback: "fiscal_year" },
-      targetCount: { candidates: ["target_count", "target_participants"], fallback: "target_count" },
+      targetCount: { candidates: ["target_participants", "target_count"], fallback: "target_participants" },
       isOpen: { candidates: ["is_open"], fallback: "is_open" },
       status: { candidates: ["status"], fallback: null },
       openAt: {
@@ -322,13 +509,26 @@ function getActTargetCount(act) {
       posterUrl: { candidates: ["poster_url", "cover_url", "image_url"], fallback: "poster_url" },
       coAdminIds: { candidates: ["co_admin_ids", "co_admins"], fallback: "co_admin_ids" },
       createdBy: { candidates: ["created_by", "owner_id"], fallback: "created_by" },
-      generalJson: { candidates: ["general_fields", "form_config", "fields_config"], fallback: null },
-      collectStudentId: { candidates: ["collect_student_id", "ask_student_id", "require_student_id"], fallback: "collect_student_id" },
-      collectFaculty: { candidates: ["collect_faculty", "ask_faculty"], fallback: "collect_faculty" },
-      collectYearLevel: { candidates: ["collect_year_level", "ask_year_level"], fallback: "collect_year_level" },
-      collectGender: { candidates: ["collect_gender", "ask_gender"], fallback: "collect_gender" },
-      collectRole: { candidates: ["collect_role", "collect_status", "ask_role", "ask_status"], fallback: "collect_role" }
+      generalJson: { candidates: GENERAL_JSON_EXACT, fallback: null },
+      collectStudentId: { candidates: GENERAL_FIELD_MATCHERS.student_id.exact, fallback: "collect_student_id" },
+      collectFaculty: { candidates: GENERAL_FIELD_MATCHERS.faculty.exact, fallback: "collect_faculty" },
+      collectYearLevel: { candidates: GENERAL_FIELD_MATCHERS.year_level.exact, fallback: "collect_year_level" },
+      collectGender: { candidates: GENERAL_FIELD_MATCHERS.gender.exact, fallback: "collect_gender" },
+      collectRole: { candidates: GENERAL_FIELD_MATCHERS.role.exact, fallback: "collect_role" }
     });
+
+    if (sampleRow) {
+      const detectedJson = findGeneralJsonCol(sampleRow);
+      if (detectedJson) {
+        cachedActivitySchema.generalJson = detectedJson;
+        cachedActivitySchema.sampleGeneralJson = parseJsonMaybe(sampleRow[detectedJson]);
+      }
+      cachedActivitySchema.collectStudentId = findGeneralBoolCol(sampleRow, "student_id");
+      cachedActivitySchema.collectFaculty = findGeneralBoolCol(sampleRow, "faculty");
+      cachedActivitySchema.collectYearLevel = findGeneralBoolCol(sampleRow, "year_level");
+      cachedActivitySchema.collectGender = findGeneralBoolCol(sampleRow, "gender");
+      cachedActivitySchema.collectRole = findGeneralBoolCol(sampleRow, "role");
+    }
 
     return cachedActivitySchema;
   }
@@ -373,7 +573,7 @@ function getActTargetCount(act) {
     return cachedQuestionSchema;
   }
 
-  function buildActivityPayload(schema, data, isInsert) {
+  function buildActivityPayload(schema, data, isInsert, existingAct = null) {
     const payload = { title: data.title };
 
     if (schema.code) payload[schema.code] = data.code;
@@ -391,20 +591,55 @@ function getActTargetCount(act) {
     if (schema.coAdminIds) payload[schema.coAdminIds] = data.coAdminIds;
     if (isInsert && schema.createdBy && data.createdBy) payload[schema.createdBy] = data.createdBy;
 
+    const fieldValues = {
+      student_id: Boolean(data.collectStudentId),
+      faculty: Boolean(data.collectFaculty),
+      year_level: Boolean(data.collectYearLevel),
+      gender: Boolean(data.collectGender),
+      role: Boolean(data.collectRole)
+    };
+
     if (schema.generalJson) {
-      payload[schema.generalJson] = {
-        student_id: data.collectStudentId,
-        faculty: data.collectFaculty,
-        year_level: data.collectYearLevel,
-        gender: data.collectGender,
-        role: data.collectRole
-      };
+      const existingRaw =
+        existingAct && existingAct[schema.generalJson] !== undefined && existingAct[schema.generalJson] !== null
+          ? parseJsonMaybe(existingAct[schema.generalJson])
+          : schema.sampleGeneralJson;
+
+      if (Array.isArray(existingRaw)) {
+        const nextArr = [];
+        Object.keys(fieldValues).forEach((fKey) => {
+          if (!fieldValues[fKey]) return;
+          const prevToken = existingRaw.find((item) => GENERAL_FIELD_MATCHERS[fKey].jsonKeyRegex.test(String(item || "")));
+          nextArr.push(prevToken || fKey);
+        });
+        payload[schema.generalJson] = nextArr;
+      } else {
+        const nextObj = existingRaw && typeof existingRaw === "object" ? { ...existingRaw } : {};
+        Object.keys(fieldValues).forEach((fKey) => {
+          const regex = GENERAL_FIELD_MATCHERS[fKey].jsonKeyRegex;
+          const matchedKeys = Object.keys(nextObj).filter((k) => regex.test(k));
+          if (matchedKeys.length > 0) {
+            matchedKeys.forEach((mk) => {
+              const cur = nextObj[mk];
+              if (cur && typeof cur === "object") {
+                nextObj[mk] = { ...cur, enabled: fieldValues[fKey] };
+              } else {
+                nextObj[mk] = fieldValues[fKey];
+              }
+            });
+          } else {
+            nextObj[fKey] = fieldValues[fKey];
+          }
+        });
+        payload[schema.generalJson] = nextObj;
+      }
     }
-    if (schema.collectStudentId) payload[schema.collectStudentId] = data.collectStudentId;
-    if (schema.collectFaculty) payload[schema.collectFaculty] = data.collectFaculty;
-    if (schema.collectYearLevel) payload[schema.collectYearLevel] = data.collectYearLevel;
-    if (schema.collectGender) payload[schema.collectGender] = data.collectGender;
-    if (schema.collectRole) payload[schema.collectRole] = data.collectRole;
+
+    if (schema.collectStudentId) payload[schema.collectStudentId] = fieldValues.student_id;
+    if (schema.collectFaculty) payload[schema.collectFaculty] = fieldValues.faculty;
+    if (schema.collectYearLevel) payload[schema.collectYearLevel] = fieldValues.year_level;
+    if (schema.collectGender) payload[schema.collectGender] = fieldValues.gender;
+    if (schema.collectRole) payload[schema.collectRole] = fieldValues.role;
 
     return payload;
   }
@@ -414,12 +649,10 @@ function getActTargetCount(act) {
     const row = {};
     if (activityId) row.activity_id = activityId;
     if (qSchema.sectionType) {
-      row[qSchema.sectionType] =
-        (qSchema.sectionTypeValues && qSchema.sectionTypeValues[qKey]) || qKey;
+      row[qSchema.sectionType] = (qSchema.sectionTypeValues && qSchema.sectionTypeValues[qKey]) || qKey;
     }
     if (qSchema.questionType) {
-      row[qSchema.questionType] =
-        (qSchema.questionTypeValues && qSchema.questionTypeValues[qKey]) || qKey;
+      row[qSchema.questionType] = (qSchema.questionTypeValues && qSchema.questionTypeValues[qKey]) || qKey;
     }
     if (qSchema.category) row[qSchema.category] = q.category || null;
     if (qSchema.questionText) row[qSchema.questionText] = q.question_text;
@@ -439,6 +672,8 @@ function getActTargetCount(act) {
       organizer: "organizer_unit",
       event_date: "activity_date",
       location: "venue",
+      target_participants: "target_count",
+      target_count: "target_participants",
       is_open: "status",
       poster_url: "cover_url",
       section_type: "question_type",
@@ -470,8 +705,11 @@ function getActTargetCount(act) {
 
       const msg = String(error.message || "");
 
-      // กรณีติด Check Constraint บน section_type (เช่น ตารางว่างแล้วฐานข้อมูลใช้ 'open_ended' แทน 'open_text')
-      if (msg.toLowerCase().includes("check constraint") && msg.toLowerCase().includes("section_type") && openFallbackIdx < openTypeFallbacks.length) {
+      if (
+        msg.toLowerCase().includes("check constraint") &&
+        msg.toLowerCase().includes("section_type") &&
+        openFallbackIdx < openTypeFallbacks.length
+      ) {
         const nextOpenVal = openTypeFallbacks[openFallbackIdx++];
         const swapOpen = (obj) => {
           if (obj.section_type && isOpenQuestionType(obj.section_type)) {
@@ -1425,7 +1663,8 @@ function getActTargetCount(act) {
               coAdminIds: Array.isArray(act.co_admin_ids) ? act.co_admin_ids : [],
               createdBy: State.user ? State.user.id : null
             },
-            true
+            true,
+            act
           );
 
           try {
@@ -1530,8 +1769,10 @@ function getActTargetCount(act) {
       $("edit-location").value = act ? getActLocation(act) : "";
       $("edit-academic-year").value = act && act.academic_year ? act.academic_year : academicYear;
       $("edit-fiscal-year").value = act && act.fiscal_year ? act.fiscal_year : fiscalYear;
+
       const existingTarget = act ? getActTargetCount(act) : 100;
       $("edit-target-count").value = existingTarget !== null ? existingTarget : "";
+
       $("edit-is-open").checked = act ? isActOpen(act) : true;
 
       if ($("edit-open-at")) $("edit-open-at").value = act ? toLocalDatetimeInputValue(getActOpenAt(act)) : "";
@@ -1971,18 +2212,19 @@ function getActTargetCount(act) {
       const location = $("edit-location").value.trim();
       const academicYear = Number($("edit-academic-year").value || deriveThaiYears(eventDate).academicYear);
       const fiscalYear = Number($("edit-fiscal-year").value || deriveThaiYears(eventDate).fiscalYear);
+      const isOpen = $("edit-is-open").checked;
+
       const rawTarget = $("edit-target-count").value.trim();
       let targetCount = null;
       if (rawTarget !== "") {
-      const parsedTarget = Number(rawTarget);
-      if (!Number.isFinite(parsedTarget) || parsedTarget < 1) {
-      Utils.showToast("จำนวนกลุ่มเป้าหมายต้องเป็นตัวเลขตั้งแต่ 1 คนขึ้นไป (หรือเว้นว่างหากไม่กำหนด)", "warning", 4500);
-      $("edit-target-count").focus();
-      return;
-  }
-  targetCount = Math.floor(parsedTarget);
-}
-      const isOpen = $("edit-is-open").checked;
+        const parsedTarget = Number(rawTarget);
+        if (!Number.isFinite(parsedTarget) || parsedTarget < 1) {
+          Utils.showToast("จำนวนกลุ่มเป้าหมายต้องเป็นตัวเลขตั้งแต่ 1 คนขึ้นไป (หรือเว้นว่างหากไม่กำหนด)", "warning", 4500);
+          $("edit-target-count").focus();
+          return;
+        }
+        targetCount = Math.floor(parsedTarget);
+      }
 
       const openAtRaw = $("edit-open-at") ? $("edit-open-at").value : "";
       const closeAtRaw = $("edit-close-at") ? $("edit-close-at").value : "";
@@ -2056,6 +2298,10 @@ function getActTargetCount(act) {
         }
 
         const isInsert = !State.editingActivityId;
+        const existingAct = State.editingActivityId
+          ? (State.adminActivities || []).find((a) => String(a.id) === String(State.editingActivityId))
+          : null;
+
         const payload = buildActivityPayload(
           schema,
           {
@@ -2079,7 +2325,8 @@ function getActTargetCount(act) {
             coAdminIds,
             createdBy: State.user ? State.user.id : null
           },
-          isInsert
+          isInsert,
+          existingAct
         );
 
         let savedActivityId = State.editingActivityId;
@@ -2137,11 +2384,25 @@ function getActTargetCount(act) {
           ((!schema.openAt && !schema.closeAt) ||
             droppedCols.some((c) => c.includes("open_at") || c.includes("close_at")));
 
+        const generalColsMissing =
+          !schema.generalJson &&
+          (!schema.collectStudentId ||
+            !schema.collectFaculty ||
+            !schema.collectYearLevel ||
+            !schema.collectGender ||
+            !schema.collectRole);
+
         if (scheduleColsMissing) {
           Utils.showToast(
             "บันทึกกิจกรรมแล้ว แต่ตาราง activities ยังไม่มีคอลัมน์ open_at / close_at (กรุณารันคำสั่ง SQL เพิ่มคอลัมน์ใน Supabase)",
             "warning",
             6500
+          );
+        } else if (generalColsMissing) {
+          Utils.showToast(
+            "บันทึกกิจกรรมแล้ว แต่ตาราง activities ยังไม่มีคอลัมน์ตั้งค่าข้อมูลทั่วไป (ชั้นปี/เพศ/สถานะ) กรุณารันคำสั่ง SQL เพิ่มคอลัมน์ใน Supabase",
+            "warning",
+            7000
           );
         } else {
           Utils.showToast("บันทึกกิจกรรมเรียบร้อยแล้ว", "success");
