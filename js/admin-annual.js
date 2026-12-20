@@ -1,6 +1,7 @@
 /* ==========================================================================
    CSPD Smart Eval — Annual Overview Dashboard (Academic / Fiscal Year),
-   Monthly & Organizer Charts, Annual Excel/CSV Export & A4 Print Summary
+   Direct get_annual_overview RPC, Monthly & Organizer Charts,
+   Annual Excel/CSV Export & A4 Print Summary
    ศูนย์ส่งเสริมและพัฒนานักศึกษา มหาวิทยาลัยวลัยลักษณ์
    ========================================================================== */
 
@@ -23,9 +24,6 @@
   let isInitialized = false;
   let monthlyChartInstance = null;
   let organizerChartInstance = null;
-  let cachedAnnualRpcSpec = undefined;
-  let resolvedResponsesTable = null;
-  let resolvedAnswersInfo = null;
 
   const PASTEL_COLORS = [
     "rgba(139, 92, 246, 0.85)",
@@ -74,106 +72,11 @@
     return `${yearType === "fiscal" ? "ปีงบประมาณ" : "ปีการศึกษา"} ${year}`;
   }
 
-  async function fetchAllPaginated(buildQuery, pageSize = 1000) {
-    const rows = [];
-    let from = 0;
-    while (true) {
-      const to = from + pageSize - 1;
-      const { data, error } = await buildQuery().range(from, to);
-      if (error) throw error;
-      if (!Array.isArray(data) || data.length === 0) break;
-      rows.push(...data);
-      if (data.length < pageSize) break;
-      from += pageSize;
-    }
-    return rows;
-  }
-
-  function extractScore(ans) {
-    if (!ans || typeof ans !== "object") return null;
-    const raw =
-      ans.rating_value ??
-      ans.score ??
-      ans.rating ??
-      ans.score_value ??
-      ans.numeric_value ??
-      ans.answer_rating;
-    if (raw === null || raw === undefined || raw === "") return null;
-    const n = Number(raw);
-    return Number.isFinite(n) && n >= 1 && n <= 5 ? n : null;
-  }
-
   function getOrderedMonths(yearType) {
     if (yearType === "fiscal") {
       return [10, 11, 12, 1, 2, 3, 4, 5, 6, 7, 8, 9];
     }
     return [6, 7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5];
-  }
-
-  async function discoverAnnualRpcSpec() {
-    if (cachedAnnualRpcSpec !== undefined) return cachedAnnualRpcSpec;
-    try {
-      const res = await fetch(`${CONFIG.SUPABASE_URL}/rest/v1/`, {
-        method: "GET",
-        headers: {
-          apikey: CONFIG.SUPABASE_PUBLISHABLE_KEY,
-          Authorization: `Bearer ${CONFIG.SUPABASE_PUBLISHABLE_KEY}`,
-          Accept: "application/openapi+json"
-        }
-      });
-      if (!res.ok) {
-        cachedAnnualRpcSpec = null;
-        return null;
-      }
-      const spec = await res.json();
-      const paths = (spec && spec.paths) || {};
-      const rpcPath = paths["/rpc/get_annual_overview"] ? "/rpc/get_annual_overview" : null;
-      if (!rpcPath || !paths[rpcPath] || !paths[rpcPath].post) {
-        cachedAnnualRpcSpec = null;
-        return null;
-      }
-      const bodyParam = (paths[rpcPath].post.parameters || []).find((p) => p.in === "body" && p.schema);
-      const props = (bodyParam && bodyParam.schema && bodyParam.schema.properties) || {};
-      cachedAnnualRpcSpec = {
-        rpcName: "get_annual_overview",
-        paramNames: Object.keys(props)
-      };
-      return cachedAnnualRpcSpec;
-    } catch (_) {
-      cachedAnnualRpcSpec = null;
-      return null;
-    }
-  }
-
-  async function resolveResponsesTable() {
-    if (resolvedResponsesTable) return resolvedResponsesTable;
-    const candidates = ["responses", "evaluation_responses"];
-    for (const tbl of candidates) {
-      const probe = await sb.from(tbl).select("id, activity_id").limit(1);
-      if (!probe.error) {
-        resolvedResponsesTable = tbl;
-        return tbl;
-      }
-    }
-    throw new Error("ไม่พบตารางเก็บข้อมูลผู้ตอบแบบประเมิน (responses)");
-  }
-
-  async function resolveAnswersTable() {
-    if (resolvedAnswersInfo) return resolvedAnswersInfo;
-    // ตรวจตาราง response_answers เป็นลำดับแรกตามโครงสร้าง Supabase
-    const candidates = ["response_answers", "evaluation_answers", "answers"];
-    for (const tbl of candidates) {
-      const probe = await sb.from(tbl).select("*").limit(1);
-      if (!probe.error) {
-        const sample = Array.isArray(probe.data) && probe.data.length > 0 ? probe.data[0] : null;
-        resolvedAnswersInfo = {
-          table: tbl,
-          hasActivityId: Boolean(sample && Object.prototype.hasOwnProperty.call(sample, "activity_id"))
-        };
-        return resolvedAnswersInfo;
-      }
-    }
-    throw new Error("ไม่พบตารางเก็บคำตอบแบบประเมิน (response_answers)");
   }
 
   // =========================================================================
@@ -272,7 +175,7 @@
     },
 
     // =======================================================================
-    // โหลดข้อมูลภาพรวมรายปี (ตรวจ RPC อัตโนมัติ พร้อม Fallback ผ่านตารางจริง)
+    // โหลดข้อมูลภาพรวมรายปีผ่าน SQL RPC (1 Request — ไม่ดึงคำตอบดิบลงเบราว์เซอร์)
     // =======================================================================
     async loadAnnualOverview(showToastOnDone = false) {
       if (!sb) return;
@@ -291,11 +194,7 @@
       if (loadEl) loadEl.classList.remove("hidden");
 
       try {
-        let annualData = await AdminAnnual.tryFetchFromRpc(yearType, year);
-        if (!annualData) {
-          annualData = await AdminAnnual.fetchAnnualFallback(yearType, year);
-        }
-
+        const annualData = await AdminAnnual.fetchAnnualFromRpc(yearType, year);
         State.currentAnnual = annualData;
 
         if (!annualData.activities.length) {
@@ -318,29 +217,18 @@
       }
     },
 
-    async tryFetchFromRpc(yearType, year) {
-      const rpcSpec = await discoverAnnualRpcSpec();
-      if (!rpcSpec || !rpcSpec.paramNames) return null;
-
-      const args = {};
-      rpcSpec.paramNames.forEach((rawName) => {
-        const key = String(rawName).toLowerCase();
-        if (/type|mode|kind|basis/.test(key)) {
-          args[rawName] = yearType;
-        } else if (/academic/.test(key)) {
-          args[rawName] = yearType === "academic" ? year : null;
-        } else if (/fiscal/.test(key)) {
-          args[rawName] = yearType === "fiscal" ? year : null;
-        } else if (/year/.test(key)) {
-          args[rawName] = year;
-        } else {
-          args[rawName] = null;
-        }
+    async fetchAnnualFromRpc(yearType, year) {
+      const { data, error } = await sb.rpc("get_annual_overview", {
+        p_year_type: yearType,
+        p_year_value: String(year)
       });
 
-      const res = await sb.rpc(rpcSpec.rpcName, args);
-      if (res.error || !res.data) return null;
-      return AdminAnnual.normalizeRpcPayload(res.data, yearType, year);
+      if (error) throw error;
+      const normalized = AdminAnnual.normalizeRpcPayload(data, yearType, year);
+      if (!normalized) {
+        throw new Error("รูปแบบข้อมูลจากฟังก์ชัน get_annual_overview ไม่ถูกต้อง");
+      }
+      return normalized;
     },
 
     normalizeRpcPayload(raw, yearType, year) {
@@ -357,7 +245,7 @@
       const normalizedActivities = actRows.map((a) => {
         const responseCount = Number(a.response_count ?? a.responses_count ?? a.total_responses ?? 0);
         const avgScore = Number(a.avg_score ?? a.mean_score ?? a.average_score ?? 0);
-        const targetCount = Number(a.target_count ?? 0);
+        const targetCount = Number(a.target_participants ?? a.target_count ?? 0);
         return {
           id: a.id || a.activity_id,
           activity_code: getActCode(a),
@@ -375,97 +263,6 @@
       });
 
       return AdminAnnual.buildAggregatesFromActivities(normalizedActivities, yearType, year);
-    },
-
-    async fetchAnnualFallback(yearType, year) {
-      const { data: allActs, error: actErr } = await sb.from("activities").select("*");
-      if (actErr) throw actErr;
-
-      const actList = (allActs || [])
-        .filter((a) => getActYearByType(a, yearType) === year)
-        .sort((a, b) => String(getActDate(b)).localeCompare(String(getActDate(a))));
-
-      if (!actList.length) {
-        return AdminAnnual.buildAggregatesFromActivities([], yearType, year);
-      }
-
-      const actIds = actList.map((a) => a.id);
-
-      // 1) ดึง responses ของกิจกรรมในปีที่เลือก
-      const respTable = await resolveResponsesTable();
-      const responses = await fetchAllPaginated(() =>
-        sb.from(respTable).select("id, activity_id").in("activity_id", actIds)
-      );
-
-      const respCountMap = new Map();
-      const respToActMap = new Map();
-      responses.forEach((r) => {
-        const aid = String(r.activity_id);
-        respCountMap.set(aid, (respCountMap.get(aid) || 0) + 1);
-        respToActMap.set(String(r.id), aid);
-      });
-
-      // 2) ดึงคะแนน rating จากตาราง response_answers (ใช้ select("*") เพื่อรองรับทุกชื่อคอลัมน์)
-      const scoreSumMap = new Map();
-      const scoreCountMap = new Map();
-
-      if (responses.length > 0) {
-        const ansInfo = await resolveAnswersTable();
-
-        if (ansInfo.hasActivityId) {
-          const ansRows = await fetchAllPaginated(() =>
-            sb.from(ansInfo.table).select("*").in("activity_id", actIds)
-          );
-          ansRows.forEach((ans) => {
-            const sc = extractScore(ans);
-            if (sc === null) return;
-            const aid = String(ans.activity_id || respToActMap.get(String(ans.response_id)) || "");
-            if (!aid) return;
-            scoreSumMap.set(aid, (scoreSumMap.get(aid) || 0) + sc);
-            scoreCountMap.set(aid, (scoreCountMap.get(aid) || 0) + 1);
-          });
-        } else {
-          const respIds = responses.map((r) => r.id);
-          const chunkSize = 150;
-          for (let i = 0; i < respIds.length; i += chunkSize) {
-            const chunk = respIds.slice(i, i + chunkSize);
-            const rows = await fetchAllPaginated(() =>
-              sb.from(ansInfo.table).select("*").in("response_id", chunk)
-            );
-            rows.forEach((ans) => {
-              const sc = extractScore(ans);
-              if (sc === null) return;
-              const aid = respToActMap.get(String(ans.response_id));
-              if (!aid) return;
-              scoreSumMap.set(aid, (scoreSumMap.get(aid) || 0) + sc);
-              scoreCountMap.set(aid, (scoreCountMap.get(aid) || 0) + 1);
-            });
-          }
-        }
-      }
-
-      const normalized = actList.map((a) => {
-        const aid = String(a.id);
-        const rc = respCountMap.get(aid) || 0;
-        const scCount = scoreCountMap.get(aid) || 0;
-        const avg = scCount > 0 ? (scoreSumMap.get(aid) || 0) / scCount : 0;
-        return {
-          id: a.id,
-          activity_code: getActCode(a),
-          title: a.title || "-",
-          organizer: getActOrganizer(a),
-          event_date: getActDate(a),
-          is_open: isActOpen(a),
-          target_count: Number(a.target_count || 0),
-          response_count: rc,
-          avg_score: avg,
-          percent: scoreToPercent(avg),
-          level: interpretScore(avg),
-          kpi_passed: rc > 0 && avg >= CONFIG.DEFAULT_KPI_PASS_SCORE
-        };
-      });
-
-      return AdminAnnual.buildAggregatesFromActivities(normalized, yearType, year);
     },
 
     buildAggregatesFromActivities(activities, yearType, year) {
