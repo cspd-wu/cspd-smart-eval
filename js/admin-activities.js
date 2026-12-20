@@ -27,6 +27,7 @@
   let currentQrActivity = null;
   let auditLogsCache = [];
   let posterRemovedFlag = false;
+  let coAdminsLoadFailed = false;
 
   // =========================================================================
   // Flexible Field Readers & Datetime Helpers
@@ -507,7 +508,6 @@
         fallback: "close_at"
       },
       posterUrl: { candidates: ["poster_url", "cover_url", "image_url"], fallback: "poster_url" },
-      coAdminIds: { candidates: ["co_admin_ids", "co_admins"], fallback: "co_admin_ids" },
       createdBy: { candidates: ["created_by", "owner_id"], fallback: "created_by" },
       generalJson: { candidates: GENERAL_JSON_EXACT, fallback: null },
       collectStudentId: { candidates: GENERAL_FIELD_MATCHERS.student_id.exact, fallback: "collect_student_id" },
@@ -588,7 +588,6 @@
     if (schema.openAt) payload[schema.openAt] = data.openAt;
     if (schema.closeAt) payload[schema.closeAt] = data.closeAt;
     if (schema.posterUrl) payload[schema.posterUrl] = data.posterUrl;
-    if (schema.coAdminIds) payload[schema.coAdminIds] = data.coAdminIds;
     if (isInsert && schema.createdBy && data.createdBy) payload[schema.createdBy] = data.createdBy;
 
     const fieldValues = {
@@ -853,6 +852,70 @@
     ctx.arcTo(x, y + h, x, y, r);
     ctx.arcTo(x, y, x + w, y, r);
     ctx.closePath();
+  }
+
+  // =========================================================================
+  // Co-Admins Sync (อ่าน/เขียนตรงกับตาราง public.activity_co_admins)
+  // =========================================================================
+  async function fetchCoAdminIdsMap(activityIds = null) {
+    const map = new Map();
+    if (!sb) return null;
+
+    let query = sb.from("activity_co_admins").select("activity_id, user_id");
+    if (Array.isArray(activityIds) && activityIds.length > 0) {
+      query = query.in("activity_id", activityIds);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      console.warn("Load activity_co_admins error:", error.message || error);
+      return null;
+    }
+
+    (data || []).forEach((row) => {
+      const aid = String(row.activity_id);
+      if (!map.has(aid)) map.set(aid, []);
+      map.get(aid).push(String(row.user_id));
+    });
+    return map;
+  }
+
+  async function syncCoAdmins(activityId, selectedUserIds) {
+    if (!sb || !activityId) return;
+
+    const cleanSelected = Array.from(
+      new Set((selectedUserIds || []).map((id) => String(id).trim()).filter(Boolean))
+    );
+
+    const { data: existingRows, error: selErr } = await sb
+      .from("activity_co_admins")
+      .select("user_id")
+      .eq("activity_id", activityId);
+    if (selErr) throw selErr;
+
+    const existingIds = new Set((existingRows || []).map((r) => String(r.user_id)));
+    const selectedSet = new Set(cleanSelected);
+
+    const toInsert = cleanSelected
+      .filter((uid) => !existingIds.has(uid))
+      .map((uid) => ({ activity_id: activityId, user_id: uid }));
+
+    const toDelete = Array.from(existingIds).filter((uid) => !selectedSet.has(uid));
+
+    // เพิ่มรายชื่อใหม่ก่อนลบรายชื่อเดิม เพื่อป้องกันกรณี Co-Admin เอาชื่อตัวเองออกแล้วสิทธิ์หลุดกลางคัน
+    if (toInsert.length > 0) {
+      const { error: insErr } = await sb.from("activity_co_admins").insert(toInsert);
+      if (insErr) throw insErr;
+    }
+
+    if (toDelete.length > 0) {
+      const { error: delErr } = await sb
+        .from("activity_co_admins")
+        .delete()
+        .eq("activity_id", activityId)
+        .in("user_id", toDelete);
+      if (delErr) throw delErr;
+    }
   }
 
   // =========================================================================
@@ -1309,11 +1372,27 @@
 
         rows.sort((a, b) => String(getActDate(b)).localeCompare(String(getActDate(a))));
 
+        const prevCoAdminById = new Map(
+          (State.adminActivities || []).map((a) => [
+            String(a.id),
+            Array.isArray(a.co_admin_ids) ? a.co_admin_ids : []
+          ])
+        );
+
         State.adminActivities = rows;
         if (rows.length > 0) {
           cachedActivitySchema = null;
           await getActivitySchema();
         }
+
+        const coAdminMap = await fetchCoAdminIdsMap();
+        rows.forEach((r) => {
+          if (coAdminMap !== null) {
+            r.co_admin_ids = coAdminMap.get(String(r.id)) || [];
+          } else {
+            r.co_admin_ids = prevCoAdminById.get(String(r.id)) || [];
+          }
+        });
 
         AdminActivities.populateYearFilter();
         AdminActivities.renderActivitiesList();
@@ -1660,7 +1739,6 @@
               collectYearLevel: flags.year_level,
               collectGender: flags.gender,
               collectRole: flags.role,
-              coAdminIds: Array.isArray(act.co_admin_ids) ? act.co_admin_ids : [],
               createdBy: State.user ? State.user.id : null
             },
             true,
@@ -1686,11 +1764,34 @@
           }
         }
 
+        let coAdminSyncError = null;
+        const newOwnerId = State.user ? String(State.user.id) : "";
+        const sourceCoAdminIds = (Array.isArray(act.co_admin_ids) ? act.co_admin_ids : [])
+          .map(String)
+          .filter((id) => id && id !== newOwnerId);
+        if (inserted && inserted.id && sourceCoAdminIds.length > 0) {
+          try {
+            await syncCoAdmins(inserted.id, sourceCoAdminIds);
+          } catch (coErr) {
+            console.error("Duplicate sync co-admins error:", coErr);
+            coAdminSyncError = coErr;
+          }
+        }
+
         await Utils.logAudit("duplicate_activity", "activity", inserted.id, {
           source_id: act.id,
           title: inserted.title
         });
-        Utils.showToast("คัดลอกกิจกรรมเรียบร้อยแล้ว (ตั้งสถานะปิดรับไว้ชั่วคราว)", "success");
+
+        if (coAdminSyncError) {
+          Utils.showToast(
+            `คัดลอกกิจกรรมแล้ว แต่คัดลอกผู้ดูแลร่วมไม่สำเร็จ: ${coAdminSyncError.message || coAdminSyncError}`,
+            "warning",
+            6000
+          );
+        } else {
+          Utils.showToast("คัดลอกกิจกรรมเรียบร้อยแล้ว (ตั้งสถานะปิดรับไว้ชั่วคราว)", "success");
+        }
         await AdminActivities.loadAdminActivities(false);
       } catch (err) {
         console.error("Duplicate error:", err);
@@ -1750,6 +1851,7 @@
       State.editingActivityId = act ? act.id : null;
       State.editingPosterFile = null;
       posterRemovedFlag = false;
+      coAdminsLoadFailed = false;
 
       const today = new Date().toISOString().slice(0, 10);
       const { academicYear, fiscalYear } = deriveThaiYears(act ? getActDate(act) : today);
@@ -1790,8 +1892,6 @@
       $("edit-poster-url-hidden").value = existingPoster;
       AdminActivities.updatePosterPreview(existingPoster, "");
 
-      AdminActivities.renderCoAdminsCheckboxes(act);
-
       const respCount = act ? extractResponseCount(act) : 0;
       State.editingHasResponses = Boolean(act && respCount > 0);
 
@@ -1803,18 +1903,40 @@
 
       if (act) {
         try {
-          Utils.setLoading(true, "กำลังโหลดชุดคำถาม...");
+          Utils.setLoading(true, "กำลังโหลดข้อมูลผู้ดูแลร่วมและชุดคำถาม...");
+          if (!State.staffList.length) {
+            await AdminActivities.loadStaffAccounts(false);
+          }
+          if (act.id) {
+            const freshCoMap = await fetchCoAdminIdsMap([act.id]);
+            if (freshCoMap !== null) {
+              act.co_admin_ids = freshCoMap.get(String(act.id)) || [];
+            } else {
+              coAdminsLoadFailed = true;
+              Utils.showToast(
+                "โหลดรายชื่อผู้ดูแลร่วมล่าสุดไม่สำเร็จ (ข้ามการอัปเดตสิทธิ์ชั่วคราวเมื่อบันทึก)",
+                "warning",
+                5000
+              );
+            }
+          }
+          AdminActivities.renderCoAdminsCheckboxes(act);
           State.editingQuestions = await AdminActivities.fetchQuestionsForActivity(act.id);
           if (!State.editingQuestions.length && !State.editingHasResponses) {
             State.editingQuestions = cloneDefaultQuestions();
           }
         } catch (err) {
+          AdminActivities.renderCoAdminsCheckboxes(act);
           Utils.showToast(`โหลดคำถามไม่สำเร็จ: ${err.message || err}`, "error");
           State.editingQuestions = [];
         } finally {
           Utils.setLoading(false);
         }
       } else {
+        if (!State.staffList.length) {
+          await AdminActivities.loadStaffAccounts(false);
+        }
+        AdminActivities.renderCoAdminsCheckboxes(null);
         State.editingQuestions = cloneDefaultQuestions();
       }
 
@@ -1828,15 +1950,16 @@
       State.editingActivityId = null;
       State.editingPosterFile = null;
       State.editingQuestions = [];
+      coAdminsLoadFailed = false;
     },
 
     renderCoAdminsCheckboxes(act) {
       const wrap = $("edit-coadmins-container");
       if (!wrap) return;
       const ownerId = act ? act.created_by : State.user ? State.user.id : null;
-      const selected = new Set(Array.isArray(act && act.co_admin_ids) ? act.co_admin_ids : []);
+      const selected = new Set(Array.isArray(act && act.co_admin_ids) ? act.co_admin_ids.map(String) : []);
       const candidates = (State.staffList || []).filter(
-        (s) => s.is_active !== false && s.role !== "super_admin" && s.id !== ownerId
+        (s) => s.is_active !== false && s.role !== "super_admin" && String(s.id) !== String(ownerId || "")
       );
 
       if (!candidates.length) {
@@ -1852,7 +1975,7 @@
                 type="checkbox"
                 name="edit-coadmin"
                 value="${escapeHtml(s.id)}"
-                ${selected.has(s.id) ? "checked" : ""}
+                ${selected.has(String(s.id)) ? "checked" : ""}
                 class="rounded text-violet-600 focus:ring-violet-500"
               />
               <span>${escapeHtml(s.full_name || s.email)}</span>
@@ -2326,7 +2449,6 @@
             collectYearLevel: $("edit-collect-year-level").checked,
             collectGender: $("edit-collect-gender").checked,
             collectRole: $("edit-collect-role").checked,
-            coAdminIds,
             createdBy: State.user ? State.user.id : null
           },
           isInsert,
@@ -2376,6 +2498,28 @@
           await safeMutateRows(questionsTableName, "insert", rowsToInsert, null, false);
         }
 
+        let coAdminSyncError = null;
+        let coAdminSyncSkipped = false;
+        if (savedActivityId) {
+          if (wasEdit && coAdminsLoadFailed) {
+            coAdminSyncSkipped = true;
+          } else {
+            const ownerId = existingAct
+              ? String(existingAct.created_by || "")
+              : State.user
+              ? String(State.user.id)
+              : "";
+            const filteredCoAdminIds = coAdminIds.filter((id) => String(id) !== ownerId);
+            try {
+              await syncCoAdmins(savedActivityId, filteredCoAdminIds);
+              if (existingAct) existingAct.co_admin_ids = filteredCoAdminIds;
+            } catch (coErr) {
+              console.error("Sync co-admins error:", coErr);
+              coAdminSyncError = coErr;
+            }
+          }
+        }
+
         await Utils.logAudit(
           wasEdit ? "update_activity" : "create_activity",
           "activity",
@@ -2396,7 +2540,19 @@
             !schema.collectGender ||
             !schema.collectRole);
 
-        if (scheduleColsMissing) {
+        if (coAdminSyncSkipped) {
+          Utils.showToast(
+            "บันทึกกิจกรรมแล้ว แต่ข้ามการอัปเดตผู้ดูแลร่วมเนื่องจากโหลดข้อมูลเดิมไม่สำเร็จ กรุณาเปิดแก้ไขใหม่อีกครั้ง",
+            "warning",
+            6500
+          );
+        } else if (coAdminSyncError) {
+          Utils.showToast(
+            `บันทึกกิจกรรมแล้ว แต่บันทึกผู้ดูแลร่วมไม่สำเร็จ: ${coAdminSyncError.message || coAdminSyncError}`,
+            "warning",
+            6500
+          );
+        } else if (scheduleColsMissing) {
           Utils.showToast(
             "บันทึกกิจกรรมแล้ว แต่ตาราง activities ยังไม่มีคอลัมน์ open_at / close_at (กรุณารันคำสั่ง SQL เพิ่มคอลัมน์ใน Supabase)",
             "warning",
