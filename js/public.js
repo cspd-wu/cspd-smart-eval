@@ -1,6 +1,6 @@
 /* ==========================================================================
    CSPD Smart Eval — Public Home, Schedule Window Check,
-   3-Section Dynamic Evaluation, Direct submit_evaluation RPC & Digital Slip
+   3-Section Dynamic Evaluation, Direct RPC (Load & Submit) & Digital Slip
    ศูนย์ส่งเสริมและพัฒนานักศึกษา มหาวิทยาลัยวลัยลักษณ์
    ========================================================================== */
 
@@ -63,7 +63,11 @@
     if (!act) {
       return { allowed: false, state: "not_found", reason: "ไม่พบกิจกรรมนี้ในระบบ" };
     }
-    if (!isActivityManuallyOpen(act)) {
+
+    const openAt = getActivityOpenAt(act);
+    const closeAt = getActivityCloseAt(act);
+
+    if (act._serverStatus === "closed" || !isActivityManuallyOpen(act)) {
       return {
         allowed: false,
         state: "closed",
@@ -71,11 +75,29 @@
       };
     }
 
-    const now = Date.now();
-    const openAt = getActivityOpenAt(act);
-    const closeAt = getActivityCloseAt(act);
+    if (act._serverStatus === "not_started") {
+      return {
+        allowed: false,
+        state: "scheduled",
+        reason: openAt
+          ? `กิจกรรม "${act.title}" ยังไม่เปิดรับการประเมิน (จะเปิดรับวันที่ ${formatThaiDateTime(openAt)})`
+          : `กิจกรรม "${act.title}" ยังไม่เปิดรับการประเมิน`
+      };
+    }
 
-    if (openAt) {
+    if (act._serverStatus === "expired") {
+      return {
+        allowed: false,
+        state: "expired",
+        reason: closeAt
+          ? `หมดเวลาทำแบบประเมินกิจกรรม "${act.title}" แล้ว (ปิดรับเมื่อวันที่ ${formatThaiDateTime(closeAt)})`
+          : `หมดเวลาทำแบบประเมินกิจกรรม "${act.title}" แล้ว`
+      };
+    }
+
+    const now = Date.now();
+
+    if (act._serverStatus !== "open" && openAt) {
       const openMs = new Date(openAt).getTime();
       if (Number.isFinite(openMs) && now < openMs) {
         return {
@@ -301,7 +323,7 @@
       question_type: isOpenText ? "open_text" : "rating",
       category: String(q.category || q.category_name || q.section_name || q.group_name || "").trim(),
       question_text: String(q.question_text || q.text || q.label || q.title || "").trim(),
-      is_overall: Boolean(q.is_overall || q.is_overall_question),
+      is_overall: Boolean(q.is_overall || q.is_overall_question || q.is_overall_item),
       is_required:
         typeof q.is_required === "boolean"
           ? q.is_required
@@ -547,7 +569,7 @@
     },
 
     // =======================================================================
-    // โหลดและเปิดหน้าทำแบบประเมิน (รองรับทั้ง Direct Link ?id=UUID และคลิกการ์ด)
+    // โหลดและเปิดหน้าทำแบบประเมิน (1 RPC Call ตรงเข้า get_activity_for_evaluation)
     // =======================================================================
     async openActivity(activityId, pushUrl = false) {
       if (!activityId) return;
@@ -614,56 +636,26 @@
     },
 
     async fetchActivityWithQuestions(activityId) {
-      let rpcData = null;
+      const { data, error } = await sb.rpc("get_activity_for_evaluation", {
+        p_activity_id: activityId
+      });
 
-      const tryRpc = await sb.rpc("get_activity_for_evaluation", { p_activity_id: activityId });
-      if (!tryRpc.error && tryRpc.data) {
-        rpcData = tryRpc.data;
-      } else if (tryRpc.error && tryRpc.error.code === "PGRST202") {
-        const retryRpc = await sb.rpc("get_activity_for_evaluation", { activity_id: activityId });
-        if (!retryRpc.error && retryRpc.data) {
-          rpcData = retryRpc.data;
-        }
+      if (error) throw error;
+
+      const rpcData = Array.isArray(data) ? data[0] : data;
+      if (!rpcData || rpcData.found === false || !rpcData.activity) {
+        return null;
       }
 
-      if (rpcData) {
-        const rpcAct = rpcData.activity || (Array.isArray(rpcData) && rpcData[0] && rpcData[0].activity) || null;
-        const rpcQs = rpcData.activity
-          ? rpcData.questions || []
-          : Array.isArray(rpcData) && rpcData[0]
-          ? rpcData[0].questions || []
-          : [];
-
-        if (rpcAct) {
-          const { data: fullAct } = await sb.from("activities").select("*").eq("id", activityId).maybeSingle();
-          return {
-            activity: fullAct ? { ...rpcAct, ...fullAct } : rpcAct,
-            questions: Array.isArray(rpcQs) ? rpcQs : []
-          };
-        }
-      }
-
-      const { data: act, error: actErr } = await sb
-        .from("activities")
-        .select("*")
-        .eq("id", activityId)
-        .maybeSingle();
-
-      if (actErr) throw actErr;
-      if (!act) return null;
-
-      let questions = [];
-      const qRes = await sb.from("activity_questions").select("*").eq("activity_id", activityId);
-      if (!qRes.error && Array.isArray(qRes.data)) {
-        questions = qRes.data;
-      } else {
-        const altRes = await sb.from("questions").select("*").eq("activity_id", activityId);
-        if (!altRes.error && Array.isArray(altRes.data)) {
-          questions = altRes.data;
-        }
-      }
-
-      return { activity: act, questions };
+      const serverStatus = rpcData.status || "open";
+      return {
+        activity: {
+          ...rpcData.activity,
+          is_open: serverStatus !== "closed",
+          _serverStatus: serverStatus
+        },
+        questions: Array.isArray(rpcData.questions) ? rpcData.questions : []
+      };
     },
 
     showClosedState(message) {
@@ -1023,7 +1015,7 @@
     },
 
     // =======================================================================
-    // ตรวจสอบข้อมูลและส่งคำตอบตรงเข้า submit_evaluation (ไม่ยิง OpenAPI / ไม่ลองซ้ำ)
+    // ตรวจสอบข้อมูลและส่งคำตอบตรงเข้า submit_evaluation (1 RPC Call)
     // =======================================================================
     async handleSubmitEvaluation() {
       const act = State.currentActivity;
