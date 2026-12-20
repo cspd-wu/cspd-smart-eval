@@ -1,6 +1,6 @@
 /* ==========================================================================
    CSPD Smart Eval — Public Home, Schedule Window Check,
-   3-Section Dynamic Evaluation, Auto-RPC Discovery & Digital Slip
+   3-Section Dynamic Evaluation, Direct submit_evaluation RPC & Digital Slip
    ศูนย์ส่งเสริมและพัฒนานักศึกษา มหาวิทยาลัยวลัยลักษณ์
    ========================================================================== */
 
@@ -314,23 +314,6 @@
     };
   }
 
-  function getDeviceToken() {
-    const key = "cspd_smart_eval_device_token";
-    try {
-      let token = localStorage.getItem(key);
-      if (!token) {
-        token =
-          global.crypto && typeof global.crypto.randomUUID === "function"
-            ? global.crypto.randomUUID()
-            : `dev-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
-        localStorage.setItem(key, token);
-      }
-      return token;
-    } catch (_) {
-      return `dev-${Date.now()}`;
-    }
-  }
-
   function getDeviceSlipKey(activityId) {
     return `cspd_eval_slip_${activityId}`;
   }
@@ -354,7 +337,6 @@
 
   let selectedRatings = {};
   let isInitialized = false;
-  let cachedSubmitRpcSpec = undefined;
 
   // =========================================================================
   // PublicApp Module
@@ -1041,7 +1023,7 @@
     },
 
     // =======================================================================
-    // ตรวจสอบข้อมูลและส่งคำตอบ (พร้อม Auto-Discover พารามิเตอร์ของ submit_evaluation)
+    // ตรวจสอบข้อมูลและส่งคำตอบตรงเข้า submit_evaluation (ไม่ยิง OpenAPI / ไม่ลองซ้ำ)
     // =======================================================================
     async handleSubmitEvaluation() {
       const act = State.currentActivity;
@@ -1103,8 +1085,6 @@
       }
 
       const answersPayload = [];
-      const ratingAnswers = [];
-      const openAnswers = [];
 
       const ratingQuestions = questions.filter((q) => q.question_type === "rating");
       ratingQuestions.forEach((q, idx) => {
@@ -1113,15 +1093,10 @@
         if (q.is_required && !Number.isFinite(score)) {
           markInvalid(wrap, `กรุณาให้คะแนนความพึงพอใจข้อที่ ${idx + 1}`);
         } else if (Number.isFinite(score)) {
-          const item = {
+          answersPayload.push({
             question_id: String(q.id),
-            score,
-            rating_value: score,
-            rating: score,
-            score_value: score
-          };
-          answersPayload.push(item);
-          ratingAnswers.push(item);
+            score
+          });
         }
       });
 
@@ -1135,15 +1110,10 @@
         } else if (minLen > 0 && (q.is_required || text.length > 0) && text.length < minLen) {
           markInvalid(ta, `กรุณากรอกข้อเสนอแนะข้อที่ ${idx + 1} อย่างน้อย ${minLen} ตัวอักษร`);
         } else if (text) {
-          const item = {
+          answersPayload.push({
             question_id: String(q.id),
-            text_value: text,
-            answer_text: text,
-            text_answer: text,
-            open_text: text
-          };
-          answersPayload.push(item);
-          openAnswers.push(item);
+            text_answer: text
+          });
         }
       });
 
@@ -1173,11 +1143,10 @@
           yearLevel,
           gender,
           role,
-          answersPayload,
-          ratingAnswers,
-          openAnswers
+          answersPayload
         });
-         const rpcResult = Array.isArray(rpcResultRaw) ? rpcResultRaw[0] : rpcResultRaw;
+
+        const rpcResult = Array.isArray(rpcResultRaw) ? rpcResultRaw[0] : rpcResultRaw;
         if (rpcResult) {
           if (typeof rpcResult === "string") {
             slipCode = rpcResult;
@@ -1193,7 +1162,6 @@
             submittedAt = slipObj.submitted_at || slipObj.created_at || submittedAt;
           }
         }
-        
 
         const slipData = {
           activityId: act.id,
@@ -1229,192 +1197,25 @@
       }
     },
 
-    async discoverSubmitRpcSpec() {
-      if (cachedSubmitRpcSpec !== undefined) return cachedSubmitRpcSpec;
-      try {
-        const res = await fetch(`${CONFIG.SUPABASE_URL}/rest/v1/`, {
-          method: "GET",
-          headers: {
-            apikey: CONFIG.SUPABASE_PUBLISHABLE_KEY,
-            Authorization: `Bearer ${CONFIG.SUPABASE_PUBLISHABLE_KEY}`,
-            Accept: "application/openapi+json"
-          }
-        });
-        if (!res.ok) {
-          cachedSubmitRpcSpec = null;
-          return null;
-        }
-        const spec = await res.json();
-        const paths = (spec && spec.paths) || {};
-        let rpcPath = paths["/rpc/submit_evaluation"] ? "/rpc/submit_evaluation" : null;
-        if (!rpcPath) {
-          rpcPath = Object.keys(paths).find((p) => /^\/rpc\/.*submit.*eval/i.test(p)) || null;
-        }
-        if (!rpcPath || !paths[rpcPath] || !paths[rpcPath].post) {
-          cachedSubmitRpcSpec = null;
-          return null;
-        }
-
-        const postDef = paths[rpcPath].post;
-        const bodyParam = (postDef.parameters || []).find((p) => p.in === "body" && p.schema);
-        const props = (bodyParam && bodyParam.schema && bodyParam.schema.properties) || {};
-        cachedSubmitRpcSpec = {
-          rpcName: rpcPath.replace(/^\/rpc\//, ""),
-          paramNames: Object.keys(props)
-        };
-        return cachedSubmitRpcSpec;
-      } catch (err) {
-        console.warn("OpenAPI RPC discovery skipped:", err);
-        cachedSubmitRpcSpec = null;
-        return null;
+    async callSubmitRpc(ctx) {
+      const demographicsObj = {};
+      if (ctx.faculty) demographicsObj.faculty = ctx.faculty;
+      if (ctx.yearLevel) demographicsObj.year_level = ctx.yearLevel;
+      if (ctx.gender) demographicsObj.gender = ctx.gender;
+      if (ctx.role) {
+        demographicsObj.role = ctx.role;
+        demographicsObj.status = ctx.role;
       }
-    },
 
-    buildArgsForParamNames(paramNames, ctx) {
-      const demographicsObj = {
-        faculty: ctx.faculty,
-        year_level: ctx.yearLevel,
-        gender: ctx.gender,
-        role: ctx.role,
-        status: ctx.role,
-        participant_role: ctx.role,
-        participant_status: ctx.role
-      };
-      const deviceToken = getDeviceToken();
-      const args = {};
-
-      paramNames.forEach((rawName) => {
-        const key = String(rawName).toLowerCase();
-        if (/activity/.test(key)) {
-          args[rawName] = ctx.activityId;
-        } else if (/student/.test(key)) {
-          args[rawName] = ctx.studentId;
-        } else if (/faculty/.test(key)) {
-          args[rawName] = ctx.faculty;
-        } else if (/year/.test(key)) {
-          args[rawName] = ctx.yearLevel;
-        } else if (/gender|sex/.test(key)) {
-          args[rawName] = ctx.gender;
-        } else if (/demo|general|respondent_info|meta|profile/.test(key)) {
-          args[rawName] = demographicsObj;
-        } else if (/role|status|participant_type|respondent_type/.test(key)) {
-          args[rawName] = ctx.role;
-        } else if (/rating|score/.test(key)) {
-          args[rawName] = ctx.ratingAnswers;
-        } else if (/open|text|feedback|comment/.test(key)) {
-          args[rawName] = ctx.openAnswers;
-        } else if (/answer|response|item/.test(key)) {
-          args[rawName] = ctx.answersPayload;
-        } else if (/device|finger|client|token|hash|browser/.test(key)) {
-          args[rawName] = deviceToken;
-        } else if (/slip|ref/.test(key)) {
-          args[rawName] = Utils.generateDemoSlipCode();
-        } else {
-          args[rawName] = null;
-        }
+      const { data, error } = await sb.rpc("submit_evaluation", {
+        p_activity_id: ctx.activityId,
+        p_student_id: ctx.studentId || null,
+        p_demographics: demographicsObj,
+        p_answers: ctx.answersPayload
       });
 
-      return args;
-    },
-
-    async callSubmitRpc(ctx) {
-      const discovered = await PublicApp.discoverSubmitRpcSpec();
-      if (discovered && discovered.paramNames && discovered.paramNames.length > 0) {
-        const exactArgs = PublicApp.buildArgsForParamNames(discovered.paramNames, ctx);
-        const resExact = await sb.rpc(discovered.rpcName, exactArgs);
-        if (!resExact.error) return resExact.data;
-        if (resExact.error.code !== "PGRST202") throw resExact.error;
-      }
-
-      const deviceToken = getDeviceToken();
-      const demographicsObj = {
-        faculty: ctx.faculty,
-        year_level: ctx.yearLevel,
-        gender: ctx.gender,
-        role: ctx.role,
-        status: ctx.role
-      };
-
-      const candidatePayloads = [
-        {
-          p_activity_id: ctx.activityId,
-          p_student_id: ctx.studentId,
-          p_faculty: ctx.faculty,
-          p_year_level: ctx.yearLevel,
-          p_gender: ctx.gender,
-          p_participant_role: ctx.role,
-          p_answers: ctx.answersPayload
-        },
-        {
-          p_activity_id: ctx.activityId,
-          p_student_id: ctx.studentId,
-          p_faculty: ctx.faculty,
-          p_year_level: ctx.yearLevel,
-          p_gender: ctx.gender,
-          p_participant_status: ctx.role,
-          p_answers: ctx.answersPayload
-        },
-        {
-          p_activity_id: ctx.activityId,
-          p_student_id: ctx.studentId,
-          p_faculty: ctx.faculty,
-          p_year_level: ctx.yearLevel,
-          p_gender: ctx.gender,
-          p_respondent_status: ctx.role,
-          p_answers: ctx.answersPayload
-        },
-        {
-          p_activity_id: ctx.activityId,
-          p_student_id: ctx.studentId,
-          p_demographics: demographicsObj,
-          p_answers: ctx.answersPayload
-        },
-        {
-          p_activity_id: ctx.activityId,
-          p_student_id: ctx.studentId,
-          p_general_info: demographicsObj,
-          p_answers: ctx.answersPayload
-        },
-        {
-          p_activity_id: ctx.activityId,
-          p_student_id: ctx.studentId,
-          p_faculty: ctx.faculty,
-          p_year_level: ctx.yearLevel,
-          p_gender: ctx.gender,
-          p_role: ctx.role,
-          p_device_hash: deviceToken,
-          p_answers: ctx.answersPayload
-        },
-        {
-          p_activity_id: ctx.activityId,
-          p_student_id: ctx.studentId,
-          p_faculty: ctx.faculty,
-          p_year_level: ctx.yearLevel,
-          p_gender: ctx.gender,
-          p_status: ctx.role,
-          p_device_hash: deviceToken,
-          p_answers: ctx.answersPayload
-        },
-        {
-          p_activity_id: ctx.activityId,
-          p_student_id: ctx.studentId,
-          p_faculty: ctx.faculty,
-          p_year_level: ctx.yearLevel,
-          p_gender: ctx.gender,
-          p_role: ctx.role,
-          p_answers: ctx.answersPayload
-        }
-      ];
-
-      let lastErr = null;
-      for (const payload of candidatePayloads) {
-        const res = await sb.rpc("submit_evaluation", payload);
-        if (!res.error) return res.data;
-        lastErr = res.error;
-        if (res.error.code !== "PGRST202") throw res.error;
-      }
-
-      throw lastErr || new Error("ไม่พบฟังก์ชัน submit_evaluation ที่ตรงกับพารามิเตอร์ในฐานข้อมูล");
+      if (error) throw error;
+      return data;
     },
 
     // =======================================================================
