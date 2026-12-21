@@ -16,7 +16,8 @@
     FEEDBACK_PAGE_SIZE: 30,
     DEFAULT_KPI_PASS_SCORE: 3.51
   };
-// รายชื่อ 18 สำนักวิชา / วิทยาลัย มหาวิทยาลัยวลัยลักษณ์
+
+  // รายชื่อ 18 สำนักวิชา / วิทยาลัย มหาวิทยาลัยวลัยลักษณ์
   const FACULTIES = [
     "การจัดการ",
     "การบัญชีและการเงิน",
@@ -411,113 +412,35 @@
       }
     },
 
-   // บันทึก Audit Log โดยตรวจจับคอลัมน์จริงของตาราง audit_logs อัตโนมัติ
+    // บันทึก Audit Log ตรงเข้าคอลัมน์จริงของ public.audit_logs (1 Request — รองรับทั้ง Super Admin และ Staff)
     async logAudit(action, targetType, targetId = null, details = {}) {
       if (!supabaseClient || !State.user) return;
       try {
-        if (!Utils._auditSchema) {
-          let cols = null;
-          let sampleRow = null;
-          const { data: sample } = await supabaseClient.from("audit_logs").select("*").limit(1);
-          if (Array.isArray(sample) && sample.length > 0) {
-            sampleRow = sample[0];
-            cols = new Set(Object.keys(sampleRow));
-          } else {
-            try {
-              const res = await fetch(`${CONFIG.SUPABASE_URL}/rest/v1/`, {
-                headers: {
-                  apikey: CONFIG.SUPABASE_PUBLISHABLE_KEY,
-                  Authorization: `Bearer ${CONFIG.SUPABASE_PUBLISHABLE_KEY}`,
-                  Accept: "application/openapi+json"
-                }
-              });
-              if (res.ok) {
-                const spec = await res.json();
-                const def = spec && spec.definitions && spec.definitions.audit_logs;
-                if (def && def.properties) cols = new Set(Object.keys(def.properties));
-              }
-            } catch (_) {
-              // ignore openapi fallback errors
-            }
-          }
-          Utils._auditSchema = { cols, sampleRow };
-        }
-
-        const { cols, sampleRow } = Utils._auditSchema;
-        const pickCol = (candidates, fallback) => {
-          if (!cols) return fallback;
-          return candidates.find((c) => cols.has(c)) || null;
-        };
-
-        const actionText = String(action || "UNKNOWN").toUpperCase();
         const actorEmail = State.user.email || (State.profile && State.profile.email) || "";
-        const actorName = (State.profile && State.profile.full_name) || actorEmail;
-        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-        const rawTargetId = targetId !== null && targetId !== undefined ? String(targetId) : null;
-
-        const payload = {};
-        const actorIdCol = pickCol(["user_id", "actor_id", "admin_id", "performed_by", "created_by", "staff_id", "profile_id"], "user_id");
-        const actorEmailCol = pickCol(["actor_email", "user_email", "email"], null);
-        const actorNameCol = pickCol(["actor_name", "user_name", "performed_by_name"], null);
-        const actionCol = pickCol(["action", "event_type", "event"], "action");
-        const targetTypeCol = pickCol(["target_type", "entity_type", "resource_type", "table_name", "target_table"], "target_type");
-        const targetIdCol = pickCol(["target_id", "entity_id", "resource_id", "record_id"], "target_id");
-        const detailCol = pickCol(["details", "detail", "metadata", "meta", "payload", "data", "new_data", "changes", "description", "note"], "details");
-
-        if (actorIdCol) payload[actorIdCol] = State.user.id;
-        if (actorEmailCol) payload[actorEmailCol] = actorEmail;
-        if (actorNameCol) payload[actorNameCol] = actorName;
-        if (actionCol) payload[actionCol] = actionText;
-        if (targetTypeCol && targetType) payload[targetTypeCol] = String(targetType);
-        if (targetIdCol && rawTargetId) payload[targetIdCol] = rawTargetId;
-        if (cols && cols.has("activity_id") && targetType === "activity" && rawTargetId && uuidRegex.test(rawTargetId)) {
-          payload.activity_id = rawTargetId;
-        }
-
-        const mergedDetails =
+        const actorName = (State.profile && State.profile.full_name) || actorEmail || "เจ้าหน้าที่";
+        const mergedDetail =
           details && typeof details === "object" && !Array.isArray(details)
             ? { ...details }
-            : details
+            : details !== null && details !== undefined && details !== ""
             ? { info: details }
             : {};
-        if (!actorEmailCol && actorEmail && !mergedDetails.actor_email) {
-          mergedDetails.actor_email = actorEmail;
-        }
-        if (cols && cols.has("target_name") && mergedDetails.title) {
-          payload.target_name = String(mergedDetails.title);
+
+        if (actorEmail && !mergedDetail.actor_email) {
+          mergedDetail.actor_email = actorEmail;
         }
 
-        if (detailCol) {
-          const expectsString =
-            (sampleRow && typeof sampleRow[detailCol] === "string") ||
-            detailCol === "description" ||
-            detailCol === "note";
-          payload[detailCol] = expectsString ? JSON.stringify(mergedDetails) : mergedDetails;
-        }
+        const payload = {
+          actor_id: State.user.id,
+          actor_name: String(actorName).trim() || "เจ้าหน้าที่",
+          action: String(action || "UNKNOWN").toUpperCase(),
+          target_type: String(targetType || "system"),
+          target_id: targetId !== null && targetId !== undefined ? String(targetId) : null,
+          detail: mergedDetail
+        };
 
-        let currentPayload = { ...payload };
-        for (let attempt = 0; attempt < 6; attempt++) {
-          const { error } = await supabaseClient.from("audit_logs").insert(currentPayload);
-          if (!error) return;
-
-          const msg = String(error.message || "");
-          const colMatch = msg.match(/Could not find the '([^']+)' column/i);
-          if (colMatch && colMatch[1] in currentPayload) {
-            delete currentPayload[colMatch[1]];
-            continue;
-          }
-          if (
-            (error.code === "22P02" || msg.toLowerCase().includes("invalid input syntax for type uuid")) &&
-            targetIdCol &&
-            targetIdCol in currentPayload &&
-            !uuidRegex.test(String(currentPayload[targetIdCol]))
-          ) {
-            delete currentPayload[targetIdCol];
-            continue;
-          }
-
+        const { error } = await supabaseClient.from("audit_logs").insert(payload);
+        if (error) {
           console.warn("Audit log insert failed:", error.message || error);
-          return;
         }
       } catch (err) {
         console.warn("Audit log skipped:", err && err.message ? err.message : err);
@@ -534,9 +457,33 @@
     canManageActivity(activity) {
       if (!State.profile || !State.user || !activity) return false;
       if (State.profile.role === "super_admin") return true;
-      if (activity.created_by === State.user.id) return true;
-      const coAdmins = Array.isArray(activity.co_admin_ids) ? activity.co_admin_ids : [];
-      return coAdmins.includes(State.user.id);
+      const uid = String(State.user.id);
+      if (activity.created_by && String(activity.created_by) === uid) return true;
+      const coAdmins = Array.isArray(activity.co_admin_ids) ? activity.co_admin_ids.map(String) : [];
+      return coAdmins.includes(uid);
+    },
+
+    // ตรวจสอบสิทธิ์ลบกิจกรรม (Super Admin ลบได้เสมอ, Staff ลบได้เฉพาะกิจกรรมที่ยังไม่มีผู้ตอบ)
+    canDeleteActivity(activity, responseCount = null) {
+      if (!State.profile || !State.user || !activity) return false;
+      if (State.profile.role === "super_admin") return true;
+      if (!Utils.canManageActivity(activity)) return false;
+
+      let count = responseCount;
+      if (typeof count !== "number") {
+        if (typeof activity._responseCount === "number") {
+          count = activity._responseCount;
+        } else if (
+          Array.isArray(activity.responses) &&
+          activity.responses.length > 0 &&
+          typeof activity.responses[0].count === "number"
+        ) {
+          count = activity.responses[0].count;
+        } else {
+          count = 0;
+        }
+      }
+      return count === 0;
     },
 
     // สร้างรหัสอ้างอิงสลิปสำรองกรณี Demo Mode
