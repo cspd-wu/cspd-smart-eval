@@ -1481,6 +1481,9 @@
           const target = getActTargetCount(act) || 0;
           const rateText = target > 0 ? ` (${((respCount / target) * 100).toFixed(1)}%)` : "";
           const manageable = canManageActivity(act);
+          const deletable = Utils.canDeleteActivity
+            ? Utils.canDeleteActivity(act, respCount)
+            : manageable && (respCount === 0 || (State.profile && State.profile.role === "super_admin"));
           const fallbackSvg = getDefaultPosterSvg(act.title, organizer);
           const posterSrc = getActPosterUrl(act) || fallbackSvg;
 
@@ -1595,18 +1598,29 @@
                         >
                           📋 คัดลอก
                         </button>
-                        <button
-                          type="button"
-                          data-act-action="delete"
-                          data-act-id="${escapeHtml(act.id)}"
-                          class="px-2 py-1.5 text-xs text-center rounded-xl border border-rose-200 text-rose-600 bg-rose-50/50 hover:bg-rose-100 font-medium transition-colors"
-                        >
-                          🗑️ ลบ
-                        </button>
-                      </div>
-                    `
-                    : ""
-                }
+                        ${
+                          deletable
+                            ? `
+                              <button
+                                type="button"
+                                data-act-action="delete"
+                                data-act-id="${escapeHtml(act.id)}"
+                                class="px-2 py-1.5 text-xs text-center rounded-xl border border-rose-200 text-rose-600 bg-rose-50/50 hover:bg-rose-100 font-medium transition-colors"
+                              >
+                                🗑️ ลบ
+                              </button>
+                            `
+                            : `
+                              <button
+                                type="button"
+                                disabled
+                                title="กิจกรรมมีผู้ตอบแล้ว เฉพาะ Super Admin เท่านั้นที่ลบได้"
+                                class="px-2 py-1.5 text-xs text-center rounded-xl border border-slate-200 text-slate-400 bg-slate-50 font-medium cursor-not-allowed"
+                              >
+                                🔒 ลบไม่ได้
+                              </button>
+                            `
+                        }
               </div>
             </div>
           `;
@@ -1675,6 +1689,12 @@
     async deleteActivity(act) {
       if (!sb || !canManageActivity(act)) return;
       const respCount = extractResponseCount(act);
+      const isSuper = Boolean(State.profile && State.profile.role === "super_admin");
+      if (respCount > 0 && !isSuper) {
+        Utils.showToast("กิจกรรมนี้มีผู้ตอบแล้ว เฉพาะ Super Admin เท่านั้นที่สามารถลบได้", "warning", 5000);
+        return;
+      }
+
       const warnMsg =
         respCount > 0
           ? `⚠️ กิจกรรม "${act.title}" มีผู้ตอบแบบประเมินแล้ว ${respCount} คน!\nหากลบ กิจกรรมและผลประเมินทั้งหมดจะหายไปถาวร ยืนยันการลบหรือไม่?`
@@ -1684,8 +1704,16 @@
 
       try {
         Utils.setLoading(true, "กำลังลบกิจกรรม...");
-        const { error } = await sb.from("activities").delete().eq("id", act.id);
+        const { data: deleted, error } = await sb
+          .from("activities")
+          .delete()
+          .eq("id", act.id)
+          .select("id");
         if (error) throw error;
+        if (!Array.isArray(deleted) || deleted.length === 0) {
+          await AdminActivities.loadAdminActivities(false);
+          throw new Error("ไม่มีสิทธิ์ลบกิจกรรมนี้ (อาจมีผู้ตอบแบบประเมินเข้ามาแล้ว — เฉพาะ Super Admin เท่านั้นที่ลบได้)");
+        }
 
         await Utils.logAudit("delete_activity", "activity", act.id, {
           title: act.title,
@@ -1695,7 +1723,7 @@
         await AdminActivities.loadAdminActivities(false);
         if (global.CSPD.PublicApp) global.CSPD.PublicApp.loadPublicActivities(false);
       } catch (err) {
-        Utils.showToast(`ลบกิจกรรมไม่สำเร็จ: ${err.message || err}`, "error");
+        Utils.showToast(`ลบกิจกรรมไม่สำเร็จ: ${err.message || err}`, "error", 5500);
       } finally {
         Utils.setLoading(false);
       }
